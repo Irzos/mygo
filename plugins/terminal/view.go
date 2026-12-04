@@ -242,12 +242,13 @@ type view struct {
 	// copying is the selection a release ended with Options.CopyOnSelect,
 	// and rightClick what a secondary click does, done once t.mu is
 	// released, as opening is.
-	copying    string
-	rightClick RightClickAction
-	scrolled   float32 // scrolling not yet a whole row
-	zoomed     float32 // wheel with the zoom modifier not yet a notch
-	scrollZoom bool    // a touchpad scroll gesture zooms, from how it began
-	ticking    bool    // an autoscroll tick is due
+	copying         string
+	rightClick      RightClickAction
+	middlePasteHeld bool    // the middle button is held after a local paste
+	scrolled        float32 // scrolling not yet a whole row
+	zoomed          float32 // wheel with the zoom modifier not yet a notch
+	scrollZoom      bool    // a touchpad scroll gesture zooms, from how it began
+	ticking         bool    // an autoscroll tick is due
 
 	// reads are the program's reads of the clipboard waiting to be
 	// answered; clipPrompt is the one the terminal's own prompt asks
@@ -634,7 +635,12 @@ func (v *view) input(ev ui.InputEvent) bool {
 		}
 		return true
 	case ui.InputPointerDown, ui.InputPointerUp, ui.InputPointerMove:
+		middleWasHeld := v.middlePasteHeld
 		took := v.pointerEvent(ev)
+		if !middleWasHeld && v.middlePasteHeld {
+			// Read the clipboard after pointerEvent releases the terminal lock.
+			v.t.Paste(v.services.ReadClipboard())
+		}
 		if link := v.opening; link != "" {
 			v.opening = ""
 			if open := v.t.opts.OpenLink; (open == nil || !open(link)) && !v.openingPath {
@@ -1094,6 +1100,12 @@ func (v *view) pointerEvent(ev ui.InputEvent) bool {
 		v.linkPress = ev.Kind != ui.InputPointerUp
 		return true
 	}
+	if v.middlePasteHeld && (ev.Button == 2 || ev.Kind == ui.InputPointerMove) {
+		// Keep the rest of the gesture local even if mouse reporting
+		// starts or Shift is released before the button comes up.
+		v.middlePasteHeld = ev.Kind != ui.InputPointerUp
+		return true
+	}
 	if v.scrollbarEvent(ev) {
 		return true
 	}
@@ -1111,6 +1123,10 @@ func (v *view) pointerEvent(ev ui.InputEvent) bool {
 	tracking := t.term.MouseTracking() && ev.Mods&ui.Shift == 0
 	if tracking && !v.selecting || v.reporting {
 		return v.report(ev)
+	}
+	if ev.Kind == ui.InputPointerDown && ev.Button == 2 && t.opts.MiddleClickPaste {
+		v.middlePasteHeld = true
+		return true
 	}
 	if v.gesture == nil {
 		g, err := vt.NewGesture(uint64(500*time.Millisecond), 5*float64(v.scale))

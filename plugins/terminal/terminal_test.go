@@ -730,6 +730,34 @@ func TestMouse(t *testing.T) {
 	tt.Frame()
 }
 
+func TestMiddleClickPaste(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, MiddleClickPaste: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 200)
+	tt.SetClipboard("clipboard text")
+	x, y := cellCenter(term, 2, 3)
+	click := func(mods ui.Modifiers, want string) {
+		t.Helper()
+		// Deliver both events without drawing a frame. Shift can be
+		// let go before the middle button comes up.
+		term.v.input(ui.InputEvent{Kind: ui.InputPointerDown, Button: 2, Mods: mods, X: x, Y: y})
+		term.v.input(ui.InputEvent{Kind: ui.InputPointerUp, Button: 2, X: x, Y: y})
+		if got := conn.take(term); got != want {
+			t.Errorf("middle click with modifiers %v sent %q, want %q", mods, got, want)
+		}
+	}
+	click(0, "clipboard text")
+	term.Feed([]byte("\x1b[?1002h\x1b[?1006h"))
+	click(0, "\x1b[<1;3;4M\x1b[<1;3;4m")
+	click(ui.Shift, "clipboard text")
+	click(0, "\x1b[<1;3;4M\x1b[<1;3;4m")
+}
+
 // TestKilledJobModes: a job killed with the mouse's reports on leaves them
 // on, which the terminal turns off as the shell takes it back; the
 // program the terminal runs keeps those it sets.

@@ -162,6 +162,10 @@ type Options struct {
 	// right-click-action: show the context menu when zero. A program that
 	// takes the mouse gets the click instead, unless Shift is held.
 	RightClick RightClickAction
+	// MiddleClickPaste pastes text from the clipboard when the middle
+	// button goes down. A program that takes the mouse gets the click
+	// instead, unless Shift is held.
+	MiddleClickPaste bool
 	// NoClipboardWrite keeps programs from writing to the clipboard (OSC
 	// 52, OSC 5522), as Ghostty's clipboard-write = deny. Writes go
 	// through unless it is set; reads are governed by ClipboardRead.
