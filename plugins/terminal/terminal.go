@@ -89,7 +89,8 @@ type Options struct {
 	// old layout before zsh redraws it, including right and multiline prompts.
 	// User startup files are sourced normally and are never modified. Other
 	// local shells are unchanged. With Conn, the source must supply OSC 133
-	// prompt markers and redraw its prompt on resize.
+	// markers and redraw its prompt on resize. A command start followed by
+	// a fresh prompt on the main screen also clears any modes the job left on.
 	ShellIntegration bool
 	// Conn connects the terminal to something other than a program, such
 	// as a remote shell: what the terminal reads from it shows, and what
@@ -871,12 +872,28 @@ func (t *Terminal) write(p []byte) {
 	var ev events
 	var title string
 	if t.term != nil {
-		if t.opts.ShellIntegration {
-			t.prompt.feed(p)
-		}
 		t.resetLeftModes()
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
+		}
+		if t.opts.ShellIntegration {
+			var resume func(int) bool
+			written := 0
+			if t.opts.Conn != nil {
+				resume = func(end int) bool {
+					// Apply the reset at the mark in the stream. The output
+					// after it can set modes of its own in the same read.
+					t.term.Write(p[written:end])
+					written = end
+					if t.term.AltScreen() {
+						return false
+					}
+					t.term.Write([]byte(leftModes))
+					return true
+				}
+			}
+			t.prompt.feed(p, resume)
+			p = p[written:]
 		}
 		t.term.Write(p)
 		ev, t.events = t.events, events{}
