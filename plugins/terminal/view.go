@@ -91,7 +91,7 @@ func View(t *Terminal) ui.Element {
 // and paints only its part.
 var cover = style.Of(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(style.Fill), style.Height(style.Fill))
 
-// ptrEvent is the pointer pressing, moving or releasing over the view:
+// ptrEvent is a press, move, release or cancel over the view:
 // button -1 for a move with none pressed.
 type ptrEvent struct {
 	kind   ui.PointerEventKind
@@ -318,6 +318,8 @@ type view struct {
 	// selecting tells that the primary button selects; reporting that a
 	// press went to the program, which gets the release too.
 	selecting, reporting bool
+	// middleHeld keeps the moves and release of a middle press that pasted.
+	middleHeld bool
 	// extending keeps a Shift-click drag anchored to the existing selection.
 	extending bool
 	pointer   [2]float32
@@ -358,6 +360,8 @@ type view struct {
 	zoomed     float32 // wheel with the zoom modifier not yet a notch
 	scrollZoom bool    // a touchpad scroll gesture zooms, from how it began
 	ticking    bool    // an autoscroll tick is due
+	// middlePaste asks input to paste once pointerEvent releases t.mu.
+	middlePaste bool
 
 	// reads are the program's reads of the clipboard waiting to be
 	// answered; prompting is the one the terminal's own prompt asks
@@ -1157,6 +1161,11 @@ func (v *view) input(ev ptrEvent) {
 		v.c.Clipboard().SetText(text)
 		v.copied(text, CopySelect)
 	}
+	if v.middlePaste {
+		v.middlePaste = false
+		v.clearSelection()
+		v.paste()
+	}
 	v.invalidate()
 }
 
@@ -1587,8 +1596,16 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 	if ev.kind == ui.PointerCancel {
 		// The system took the press: what it did ends.
 		v.selecting, v.extending, v.ticking, v.barHeld, v.linkPress = false, false, false, false, false
-		v.reporting = false
+		v.reporting, v.middleHeld = false, false
 		return true
+	}
+	if v.middleHeld && ev.button == 2 {
+		// Keep the drag and release even if the application starts
+		// tracking the mouse or Shift is released during the press.
+		v.middleHeld = ev.kind == ui.PointerMove
+		if ev.kind != ui.PointerPress {
+			return true
+		}
 	}
 	if v.linkPress {
 		// The press opened a link: its moves and its release are no one
@@ -1613,6 +1630,10 @@ func (v *view) pointerEvent(ev ptrEvent) bool {
 	tracking := t.term.MouseTracking() && ev.mods&ui.Shift == 0
 	if tracking && !v.selecting || v.reporting {
 		return v.report(ev)
+	}
+	if ev.kind == ui.PointerPress && ev.button == 2 && t.opts.MiddleClickPaste {
+		v.middleHeld, v.middlePaste = true, true
+		return true
 	}
 	if v.gesture == nil {
 		g, err := vt.NewGesture(uint64(500*time.Millisecond), 5*float64(v.scale))
