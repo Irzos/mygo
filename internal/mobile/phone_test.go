@@ -340,6 +340,59 @@ func TestHeldViews(t *testing.T) {
 	}
 }
 
+// ScrollToContainer reaches the host on CreateWindow for embedded web views.
+func TestHeldWebViewScrollToContainer(t *testing.T) {
+	b, h := startBackend(t)
+	w, _ := surfaceWindow(t, b, h)
+	var mu sync.Mutex
+	var got []bool
+	h.mu.Lock()
+	h.answer = func(op uint64, r *wire.Reader) []byte {
+		if op == wire.CallCreateWindow {
+			_ = r.Int()     // ID
+			_ = r.Bool()    // Surface
+			_ = r.Bool()    // OwnScene
+			_ = r.Int()     // Background
+			_ = r.Bool()    // HasBackground
+			_ = r.Strings() // Schemes
+			_ = r.Strings() // Scripts
+			_ = r.Strings() // ScriptFlags
+			_ = r.String()  // UserAgent
+			_ = r.String()  // UserAgentSuffix
+			_ = r.Bool()    // Inspectable
+			_ = r.Bool()    // Autoplay
+			_ = r.Bool()    // SwipeNavigation
+			_ = r.Bool()    // PinchZoom
+			_ = r.Bool()    // NoBackgroundThrottling
+			stc := r.Bool() // ScrollToContainer
+			parent := r.Int()
+			if parent == w.id {
+				mu.Lock()
+				got = append(got, stc)
+				mu.Unlock()
+			}
+		}
+		return nil
+	}
+	h.mu.Unlock()
+
+	for _, on := range []bool{true, false} {
+		onMain(b, func() {
+			v, err := w.s.NewWebView(&platform.WindowOptions{ScrollToContainer: on}, &winHandler{})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			v.Close()
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || !got[0] || got[1] {
+		t.Fatalf("CreateWindow.ScrollToContainer = %v, want [true false]", got)
+	}
+}
+
 // Four fingers open the inspector where developer tools are on, and do nothing
 // in a release, whose apps may take them.
 func TestFourFingers(t *testing.T) {
@@ -487,5 +540,50 @@ func TestThemeChangedInBackground(t *testing.T) {
 	bg(false)
 	if n := a.themes.Load(); n != 1 {
 		t.Errorf("told %d times", n)
+	}
+}
+
+// A pen (an Apple Pencil, a stylus) presses, moves and lifts as a pointer
+// of its own, with its pressure, as on the desktop; a mouse stays a mouse.
+func TestPenIsAPen(t *testing.T) {
+	b, h := startBackend(t)
+	w, wh := surfaceWindow(t, b, h)
+	onMain(b, func() {
+		for _, e := range []wire.TouchEvent{
+			{Phase: "down", Kind: "pen", X: 10, Y: 20, Pressure: 0.25, Buttons: 1},
+			{Phase: "move", Kind: "pen", X: 12, Y: 22, Pressure: 0.75, Buttons: 1},
+			{Phase: "up", Kind: "pen", X: 12, Y: 22, Pressure: 0, Buttons: 1},
+			{Phase: "move", Kind: "mouse", X: 30, Y: 40, Pressure: 0.5},
+		} {
+			e.ID, e.Pointer = w.id, 1
+			w.s.touch(&e)
+		}
+	})
+	wh.mu.Lock()
+	defer wh.mu.Unlock()
+	var got []platform.SurfaceEvent
+	for _, e := range wh.events {
+		switch e.Kind {
+		case platform.PointerDown, platform.PointerMove, platform.PointerUp:
+			got = append(got, e)
+		}
+	}
+	want := []struct {
+		kind     platform.SurfaceEventKind
+		pointer  platform.PointerKind
+		pressure float64
+	}{
+		{platform.PointerDown, platform.PointerPen, 0.25},
+		{platform.PointerMove, platform.PointerPen, 0.75},
+		{platform.PointerUp, platform.PointerPen, 0},
+		{platform.PointerMove, platform.PointerMouse, 0},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d pointer events, want %d: %+v", len(got), len(want), got)
+	}
+	for i, e := range got {
+		if w := want[i]; e.Kind != w.kind || e.Pointer != w.pointer || e.Pressure != w.pressure {
+			t.Errorf("event %d: %v %v %v, want %v %v %v", i, e.Kind, e.Pointer, e.Pressure, w.kind, w.pointer, w.pressure)
+		}
 	}
 }

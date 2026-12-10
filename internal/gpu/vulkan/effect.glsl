@@ -60,14 +60,16 @@ void main() {
 	// which the effect takes as circular.
 	Effect e = Effect(i.rect, abs(i.radii), i.inner, i.color, i.color2, i.border, i.grad, i.uv, i.params.z, i.transform0,
 					  i.transform1, i.transform2);
-	if (i.params.y > 0.5) {
+	// The effect is called once, out of the branches, so that the
+	// compiler inlines it once.
+	vec4 c = effect(p, e);
+	if (kGlyph && i.params.y > 0.5) {
 		// A mask glyph a shader fills (scene.EffectOp.Glyphs), as the
 		// renderer's own shader draws one, its paint the shader's color.
-		vec4 c = effect(p, e);
 		float glyphCov = i.transform0.w > 0.5 ? localCoverage(p, i.rect, vec4(0.0), 1.0, fr) : 1.0;
 		fragColor = c * (textCoverage(sampleLocal(uMask, vTex, i.uv, i.transform0.w).r, unpremul(c), i.inner.x, i.inner.y, i.radii) *
 						 glyphCov * clipCoverage(i) * i.params.w);
 	} else {
-		fragColor = effect(p, e) * (localCoverage(p, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
+		fragColor = c * (localCoverage(p, i.rect, i.radii, i.transform0.w, fr) * clipCoverage(i) * i.params.w);
 	}
 }

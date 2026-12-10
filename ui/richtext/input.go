@@ -9,7 +9,7 @@ import (
 )
 
 // pointer handles the pointer pressing, dragging and releasing on the
-// editor or one of its rows.
+// editor.
 func (ed *editor) pointer(ev ui.PointerEvent) {
 	switch ev.Kind {
 	case ui.PointerPress:

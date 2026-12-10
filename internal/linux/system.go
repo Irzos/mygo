@@ -44,15 +44,7 @@ func initSystemCallbacks() {
 		theBackend.h.PowerEvent(event)
 	})
 	cbNotification = purego.NewCallback(func(conn, sender, path, iface, signal, params, data ptr) {
-		if goStr(signal) != "ActionInvoked" {
-			return
-		}
-		child := gVariantGetChildValue(params, 0)
-		dbusID := gVariantGetUint32(child)
-		gVariantUnref(child)
-		if id, ok := notifications[dbusID]; ok {
-			theBackend.h.NotificationClicked(id)
-		}
+		notificationSignal(goStr(signal), params)
 	})
 	// The network-changed signal of GNetworkMonitor (network.go).
 	cbNetworkChanged = purego.NewCallback(func(monitor, available, data ptr) {
@@ -62,6 +54,9 @@ func initSystemCallbacks() {
 	settings := gtkSettingsGetDefault()
 	connect(settings, "notify::gtk-theme-name", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-font-name", cbThemeChanged, 0) // Theme.UIFont
+	// The button layout GTK 3 had where GTK 4 has close alone, before
+	// any window or listener of the layout.
+	followButtonLayout(settings)
 	connect(settings, "notify::gtk-decoration-layout", cbDecorationLayout, 0)
 	connect(settings, "notify::gtk-application-prefer-dark-theme", cbThemeChanged, 0)
 	connect(settings, "notify::gtk-enable-animations", cbThemeChanged, 0) // Theme.Preferences
@@ -349,25 +344,17 @@ func (theme) UIFont() string {
 // portalColorScheme reads the desktop wide preference (1 = dark, 2 =
 // light, 0 = no preference) from the settings portal.
 func portalColorScheme() (uint32, bool) {
-	params := tuple(gVariantNewString(cs("org.freedesktop.appearance")), gVariantNewString(cs("color-scheme")))
-	res, err := portalCall(portalPath, "org.freedesktop.portal.Settings", "Read", params, "(v)")
-	if err != nil {
+	all, ok := portalSettings(appearanceSettings)
+	if !ok {
 		return 0, false
 	}
-	defer gVariantUnref(res)
-	v := gVariantGetChildValue(res, 0) // v
-	inner := gVariantGetVariant(v)     // v (the portal wraps twice)
-	gVariantUnref(v)
-	for strings.HasPrefix(goStr(gVariantGetTypeString(inner)), "v") {
-		next := gVariantGetVariant(inner)
-		gVariantUnref(inner)
-		inner = next
-	}
-	defer gVariantUnref(inner)
-	if goStr(gVariantGetTypeString(inner)) != "u" {
+	defer gVariantUnref(all)
+	v := portalSetting(all, appearanceSettings, "color-scheme", "u")
+	if v == 0 {
 		return 0, false
 	}
-	return gVariantGetUint32(inner), true
+	defer gVariantUnref(v)
+	return gVariantGetUint32(v), true
 }
 
 // doubleClick reads the double click as GTK's settings have it from the
@@ -783,10 +770,39 @@ func desktopEntryID() string {
 // Notifications (org.freedesktop.Notifications).
 
 var (
-	notifications    = map[uint32]string{}
-	notifyDBusIDs    = map[string]uint32{}
-	notifySubscribed bool
+	notifications      = map[uint32]string{}
+	notifyDBusIDs      = map[string]uint32{}
+	notificationTokens = map[uint32]string{}
+	notifySubscribed   bool
 )
+
+// notificationSignal handles the signals of the notifications daemon:
+// ActivationToken, which the spec sends just before ActionInvoked, holds
+// the token to present the window with as the action is invoked, which
+// Mutter's focus-stealing prevention refuses to present without (#2907),
+// as the tray's click does; ActionInvoked is a click on the notification.
+func notificationSignal(signal string, params ptr) {
+	switch signal {
+	case "ActivationToken":
+		child := gVariantGetChildValue(params, 0)
+		dbusID := gVariantGetUint32(child)
+		gVariantUnref(child)
+		child = gVariantGetChildValue(params, 1)
+		token := goStr(gVariantGetString(child, nil))
+		gVariantUnref(child)
+		if _, ok := notifications[dbusID]; ok {
+			notificationTokens[dbusID] = token
+		}
+	case "ActionInvoked":
+		child := gVariantGetChildValue(params, 0)
+		dbusID := gVariantGetUint32(child)
+		gVariantUnref(child)
+		if id, ok := notifications[dbusID]; ok {
+			withActivationToken(notificationTokens[dbusID], func() { theBackend.h.NotificationClicked(id) })
+			delete(notificationTokens, dbusID)
+		}
+	}
+}
 
 func (b *Backend) NotificationsSupported() bool {
 	_, err := bus()
@@ -813,6 +829,8 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 		notifySubscribed = true
 		gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.Notifications"), cs("org.freedesktop.Notifications"),
 			cs("ActionInvoked"), cs("/org/freedesktop/Notifications"), nil, 0, cbNotification, 0, 0)
+		gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.Notifications"), cs("org.freedesktop.Notifications"),
+			cs("ActivationToken"), cs("/org/freedesktop/Notifications"), nil, 0, cbNotification, 0, 0)
 	}
 	actions := []ptr{gVariantNewString(cs("default")), gVariantNewString(cs("Open"))}
 	var hints []ptr
@@ -859,6 +877,7 @@ func (b *Backend) RemoveNotification(id string) {
 	}
 	delete(notifyDBusIDs, id)
 	delete(notifications, dbusID)
+	delete(notificationTokens, dbusID)
 	if res, err := dbusCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", tuple(gVariantNewUint32(dbusID)), ""); err == nil {
 		gVariantUnref(res)
 	}

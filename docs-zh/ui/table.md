@@ -123,7 +123,7 @@ ui.Table(files, File.Key, cols, fileCell).SelectMany(chosen).
 
 ## 行、选择和滚动
 
-行默认高 `32` DIP。`RowHeight(h)` 设置另一个固定高度，每个单元格的内容居中，适合日志这样更紧凑的表格；设为 `0` 时按每行最高的单元格测量，至少 `32`。
+行默认与表头一样高：主题 `Spacing` 的 8 个单位，默认的 4 下为 `32` DIP，紧凑的 3 让两者都为 `24`。`RowHeight(h)` 设置另一个固定高度，每个单元格的内容居中，适合日志这样更紧凑的表格；设为 `0` 时按每行最高的单元格测量，至少与表头一样高。
 
 选中和悬停的行从一边到另一边都是直角，与 Finder 的列表视图相同；`RoundRows()` 让它们的角变圆，适合侧边栏或卡片中的表格。`Header(fn)` 像列表一样指定哪些条目是分区标题：它们的行横跨所有列，按第 0 列构建，顶部分区的标题停留在那里，而该分区的行从它下方滚过。
 
@@ -161,6 +161,18 @@ ui.Table(sheet, Line.Key, cols, lineCell).SelectMany(rows).CellSelect(cells).
 		Row:      s.Palette.Accent.Alpha(0.12),
 		Stripe:   s.Palette.Text.Alpha(0.04),
 	})
+```
+
+### 编辑单元格
+
+装有 [EditableText](editable-text.md) 的单元格可以就地编辑：F2（macOS 上还有 Return）编辑 `Cursor` 所在单元格的文本，保留原文本。`TypeToEdit()` 让表格有焦点时输入的文本也编辑这个单元格，就像电子表格那样：第一个字符替换单元格的文本，之后在单元格中继续编辑，输入法也在那里组字。这时字母不再按开头字母选择行（`RowLabel`）。`EditChosen()` 从应用自己的手势（如双击）开始编辑这个单元格：
+
+```go
+var grid *ui.TableElement[int, int]
+grid = ui.Table(sheet, Line.Key, cols, func(i, col int) {
+	ui.EditableText(sheet[i].Cells[col])
+}).SelectMany(rows).CellSelect(cells).TypeToEdit().
+	OnActivate(func(int) { grid.EditChosen() })
 ```
 
 ## 辅助功能

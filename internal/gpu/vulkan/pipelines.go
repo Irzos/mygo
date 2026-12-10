@@ -75,6 +75,7 @@ type warmer struct {
 	wg      sync.WaitGroup
 	closed  bool
 	warmed  map[uint32]bool // the formats whose likely pipelines were asked for
+	opaque  map[uint32]bool // the formats whose opaque general pipeline was asked for
 	nbuilt  int
 	nfailed int
 }
@@ -155,6 +156,14 @@ func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uin
 	if mode == blendNone && coresBlend(format) {
 		mode = blendOver
 	}
+	if mode == blendNone && !syncPipelines && !d.made(pipeKey{format: format, classes: general, cont: true, mode: blendNone}) {
+		// Opaque cores blended over draw the same pixels, as coresBlend's
+		// do. The general pipeline is the largest the driver compiles, a
+		// second or so with no cache: the first frame waits for the one
+		// blending over only, and the opaque one is made meanwhile.
+		d.opaqueLater(format)
+		mode = blendOver
+	}
 	gen, err := d.generalPipe(format, mode)
 	if err != nil || !specializable(format, cl, mode) {
 		return gen, false, err
@@ -180,6 +189,40 @@ func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uin
 	d.enqueue(k)
 	return gen, true, nil
 }
+
+// made reports whether the pipeline k is made.
+func (d *device) made(k pipeKey) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.pipelines[k] != 0
+}
+
+// opaqueLater makes the general pipeline of format writing opaque cores,
+// in the background, once.
+func (d *device) opaqueLater(format uint32) {
+	w := &d.warmer
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.opaque[format] {
+		return
+	}
+	if w.opaque == nil {
+		w.opaque = map[uint32]bool{}
+	}
+	w.opaque[format] = true
+	w.wg.Add(1)
+	goLater(func() {
+		defer w.wg.Done()
+		if _, err := d.generalPipe(format, blendNone); err != nil {
+			fmt.Fprintf(os.Stderr, "%v: drawing opaque cores blended\n", err)
+		}
+		d.saveCache()
+		trimHeap()
+	})
+}
+
+// goLater runs f in the background: a test holds it back.
+var goLater = func(f func()) { go f() }
 
 func or(a, b uintptr) uintptr {
 	if a != 0 {
@@ -251,6 +294,7 @@ func (d *device) pipelineWorker() {
 		w.mu.Unlock()
 		if idle {
 			d.saveCache()
+			trimHeap()
 		}
 	}
 }
@@ -339,10 +383,57 @@ func (d *device) newPipeline(fs uintptr, spec *[8]uint32, format uint32, mode bl
 	return d.graphicsPipeline(stages[:], d.layout, format, &blend)
 }
 
+// effectVariant is the code an effect's fragment shader keeps of what its
+// tail draws (effect.glsl): bits for instances under a transform, with
+// continuous corners, and mask glyphs. Without them the driver compiles
+// a shader as large as the general one around every effect, which spills
+// registers on some GPUs and runs several times as slow there (#2955).
+type effectVariant uint8
+
+const (
+	effectTransformed effectVariant = 1 << iota
+	effectContinuous
+	effectGlyph
+	numEffectVariants = 1 << iota
+)
+
+// effectVariantOf returns the variant drawing the instances inst of an
+// effect's batch: the code of each that any of them needs, as classOf
+// (internal/gpu) tells it for the renderer's own instances.
+func effectVariantOf(inst []gpu.Instance) effectVariant {
+	neg := func(r [4]float32) bool { return r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] < 0 }
+	var v effectVariant
+	for i := range inst {
+		in := &inst[i]
+		if in.Transform0[3] > 0.5 {
+			v |= effectTransformed
+		}
+		// The shader cuts the clip itself unless a mask or the builder
+		// does.
+		if in.Transform1[3] == 0 && neg(in.ClipRadii) || neg(in.Radii) {
+			v |= effectContinuous
+		}
+		if in.Params[1] > 0.5 {
+			v |= effectGlyph
+		}
+	}
+	return v
+}
+
 // newEffectPipeline makes the pipeline of an effect's fragment module fs,
-// blending its premultiplied colors over what is drawn.
-func (d *device) newEffectPipeline(fs uintptr, format uint32) (uintptr, error) {
-	return d.newPipeline(fs, nil, format, blendOver, false)
+// specialized as v says, blending its premultiplied colors over what is
+// drawn. The constants of the fills, shadows and images, which the tail
+// does not read, keep their defaults.
+func (d *device) newEffectPipeline(fs uintptr, format uint32, v effectVariant) (uintptr, error) {
+	on := func(bit effectVariant) uint32 {
+		if v&bit != 0 {
+			return 1
+		}
+		return 0
+	}
+	// kTransformed, kContinuous and kGlyph are 0, 1 and 5 (shader.glsl).
+	spec := [8]uint32{on(effectTransformed), on(effectContinuous), 1, 1, 1, on(effectGlyph), 1, 1}
+	return d.newPipeline(fs, &spec, format, blendOver, false)
 }
 
 // passPipe returns the pipeline of the down pass, or the blur pass, into

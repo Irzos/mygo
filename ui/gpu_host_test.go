@@ -552,7 +552,7 @@ func (s *composedSurface) Native() platform.SurfaceNative {
 func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 	made := false
 	var asked []func()
-	prepareGPU = func(ready func()) bool {
+	prepareGPU = func(_ platform.Surface, ready func()) bool {
 		if !made {
 			asked = append(asked, ready)
 		}
@@ -580,7 +580,7 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 	h, s, frame, run := host()
 	ready := false
 	h.conn.Ready = func() { ready = true }
-	prepareGPU(nil) // as AttachContent asks
+	prepareGPU(nil, nil) // as AttachContent asks
 	frame()
 	run()
 	if s.pixels != 1 || len(renderers) != 0 || !ready {

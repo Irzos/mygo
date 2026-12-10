@@ -110,8 +110,10 @@ type avReader struct {
 	// reader read to the end.
 	cur, next       uintptr
 	curPTS, nextPTS time.Duration
-	given           bool
-	ended           bool
+	// from is the time the reader started from.
+	from  time.Duration
+	given bool
+	ended bool
 }
 
 func newFrameReader(path string) (frameReader, error) {
@@ -186,6 +188,15 @@ func (r *avReader) frame(t time.Duration, w, h int) (*ui.YUVImage, time.Duration
 		r.cur, r.curPTS, r.next = r.next, r.nextPTS, 0
 		moved = true
 	}
+	if r.cur == 0 && t > 0 && r.from == t {
+		// Past the track's last picture, as within a container that lasts
+		// longer than its video (its sound does): the last picture shows,
+		// from a reader started before it.
+		if err := r.start(max(0, t-farAhead), w, h); err != nil {
+			return nil, 0, err
+		}
+		return r.frame(t, w, h)
+	}
 	if r.cur == 0 {
 		return nil, 0, errors.New("video: no picture at " + t.String())
 	}
@@ -228,7 +239,7 @@ func (r *avReader) start(t time.Duration, w, h int) error {
 		return err
 	}
 	r.reader, r.output, r.w, r.h = reader, output, w, h
-	r.ended, r.given = false, false
+	r.ended, r.given, r.from = false, false, t
 	return nil
 }
 

@@ -330,7 +330,7 @@ func TestStyleKnownCoversOwnStyles(t *testing.T) {
 		{"Blur", "3"}, {"FixedLineHeight", "18"}, {"WavyUnderline", "true"}, {"DottedUnderline", "true"},
 		{"DecorationColor", `s.Hex("#112233")`}, {"DecorationThickness", "2"}, {"UnderlineOffset", "-1"},
 		{"BaselineShift", "4"}, {"TextBackground", `s.Hex("#fde68a")`}, {"FontFeatures", `"tnum, liga=0"`},
-		{"TabSize", "4"}, {"Balance", "true"}, {"Pretty", "true"}, {"Ellipsis", `"…"`},
+		{"TabSize", "4"}, {"Balance", "true"}, {"Pretty", "true"}, {"BreakAll", "true"}, {"Ellipsis", `"…"`},
 		{"SelectionColor", `s.Hex("#000000")`}, {"CaretColor", "s.Palette.Accent"}, {"PlaceholderColor", "s.Palette.TextMuted"},
 		{"CaretWidth", "2"}, {"Collapse", "true"},
 		{"TextShadow", `ui.TextShadow(0, 2, 3, s.Hex("#000000"))`}, {"TextStroke", `ui.TextStroke(2, s.Hex("#ffffff"))`},

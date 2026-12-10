@@ -139,7 +139,6 @@ func instanceProc(instance uintptr, name string) uintptr {
 
 // instanceFuncs are the functions of an instance.
 type instanceFuncs struct {
-	destroyInstance                         uintptr
 	enumeratePhysicalDevices                uintptr
 	getPhysicalDeviceProperties             uintptr
 	getPhysicalDeviceFeatures2              uintptr
@@ -160,7 +159,6 @@ func (f *instanceFuncs) load(instance uintptr) error {
 		fn   *uintptr
 		name string
 	}{
-		{&f.destroyInstance, "vkDestroyInstance"},
 		{&f.enumeratePhysicalDevices, "vkEnumeratePhysicalDevices"},
 		{&f.getPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties"},
 		{&f.getPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2"},

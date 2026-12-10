@@ -816,6 +816,7 @@ the shortcut does, and tells the app the keys the shortcut got:
 
 ```go
 err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOptions{
+	ID:          "stop-all",
 	Description: "Stop all",
 	OnKeys: func(keys string) {
 		// "Ctrl+Alt+.", other keys the user picked, or "" for none.
@@ -825,6 +826,10 @@ err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOp
 ```
 
 Without a description the desktop shows the accelerator in its place.
+`ID` is what the desktop keeps the shortcut by, and what a user's
+configuration names it by, as Hyprland's `hl.dsp.global("myapp:stop-all")`:
+give one that says what it does, and keep it as the app's keys change, so
+the keys the user gave it stay. Without one it is the accelerator.
 `OnKeys` runs on the main thread once the desktop answered and again when
 the user changes the keys; it gets them as the desktop writes them, so show
 them as they are. Where the app takes the keys itself (macOS, Windows, X11)

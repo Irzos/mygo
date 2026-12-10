@@ -135,7 +135,7 @@ func main() {
 
 | 平台 | 带网页的窗口需要 | 原生 UI 的窗口需要 |
 |---|---|---|
-| macOS 12 或更高版本 | 什么都不需要：WKWebView 是 macOS 的一部分 | 什么都不需要：它们用 Metal 绘制 |
+| macOS 13 或更高版本 | 什么都不需要：WKWebView 是 macOS 的一部分 | 什么都不需要：它们用 Metal 绘制 |
 | Linux（x64、arm64） | GTK 4.14 或更高版本和 WebKitGTK 6.0：Debian 和 Ubuntu 上 `libwebkitgtk-6.0-4`，Fedora 上 `webkitgtk6.0`，Arch Linux 上 `webkitgtk-6.0` | 仅 GTK 4.14 或更高版本：用 Vulkan 绘制，没有 Vulkan 驱动时在 CPU 上绘制 |
 | Windows 10 和 11（x64、arm64） | [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)，Windows 11 已包含 | 什么都不需要：它们用 Direct3D 11 绘制 |
 

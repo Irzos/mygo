@@ -360,7 +360,11 @@ func visualStopsFullScan(l *Layout, li int) []caretStop {
 	for k := first; k < len(bounds) && bounds[k] <= line.End; k++ {
 		at := bounds[k]
 		if !slices.ContainsFunc(stops, func(s caretStop) bool { return s.position.Index == at }) {
-			stops = append(stops, caretStop{CaretPosition{at, Downstream}, carets[at-line.Start], 0})
+			affinity := Downstream
+			if at == line.End && at > line.Start && li+1 < len(l.Lines) && l.Lines[li+1].Start == at {
+				affinity = Upstream
+			}
+			stops = append(stops, caretStop{CaretPosition{at, affinity}, carets[at-line.Start], 0})
 		}
 	}
 	if len(stops) == 0 {

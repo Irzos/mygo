@@ -163,6 +163,8 @@ ui.ButtonBase().Label("Close").OnClick(close).
 | `ComboboxBase(text)` | `Input`，以及带 `Item(value)` 和 `Empty(fn)` 的 `Popup(fn)`（见[组合框](combobox.md#无外观)） |
 | `PopoverBase(anchor, open, fn)`、`DialogBase(open, fn)`、`TooltipBase(anchor, text, fn)`、`PreviewCardBase(trigger, fn)`、`ToastViewportBase(viewport, toast)` | 见[浮层](overlays.md#无外观的浮层) |
 
+`Element.MenuBase(open)` 可以把应用构建的元素（如拆分按钮的箭头）变成菜单按钮，得到同样的组成部分，并保留它自己的外观。
+
 状态通过样式显示：选中的标签页、勾选的方框或选中的选项为 `Checked`，菜单或选择器中高亮的项为 `Focused`，组合框中高亮的选项为 `Checked`（焦点留在其文本框中），无法使用的为 `Disabled`。
 
 `ui.ToggleBase` 和 `ui.RadioBase` 是无外观的切换按钮和单选按钮（[切换按钮](toggle.md#无外观)、[单选按钮](radio.md#无外观)）。

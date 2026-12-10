@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"image/color"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,6 +73,56 @@ func TestSheet(t *testing.T) {
 	advance(tt, 2*time.Second)
 	if tt.FrameRequested() {
 		t.Error("closed, it asks for frames")
+	}
+}
+
+// A sheet whose detents follow a signal grows and shrinks with it while
+// it shows, without going away and coming up again, and still goes down
+// and away.
+func TestSheetDetentsFollow(t *testing.T) {
+	open := ui.NewSignal(true)
+	tall := ui.NewSignal[float32](0.3)
+	made := 0
+	tt := ui.NewTester(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+		Sheet(open, SheetOptions{DetentsFunc: func() []float32 { return []float32{tall.Get()} }}, func() {
+			made++
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1)).Label("content")
+		})
+	}, 400, 800)
+	advance(tt, 2*time.Second)
+	at := func() float32 {
+		r, ok := tt.Find("content")
+		if !ok {
+			t.Fatal("no content")
+		}
+		return r.Y
+	}
+	end := func() float32 { r, _ := tt.Find("content"); return r.Y + r.H }
+	bottom := end()
+	if y := at(); y < 800*0.7-30 || y > 800*0.7+30 {
+		t.Fatalf("at 0.3 of the window, its content starts at %v", y)
+	}
+	tall.Set(0.6)
+	advance(tt, 2*time.Second)
+	if y := at(); y < 800*0.4-30 || y > 800*0.4+30 {
+		t.Errorf("grown to 0.6, its content starts at %v", y)
+	}
+	if b := end(); b != bottom {
+		t.Errorf("grown, its content ends at %v, not %v", b, bottom)
+	}
+	tall.Set(0.3)
+	advance(tt, 2*time.Second)
+	if y := at(); y < 800*0.7-30 || y > 800*0.7+30 {
+		t.Errorf("back to 0.3, its content starts at %v", y)
+	}
+	if made != 1 || !open.Peek() {
+		t.Errorf("its content made %d times, open %v", made, open.Peek())
+	}
+	tt.FingerDown(ui.Point{X: 200, Y: 100})
+	tt.FingerUp(ui.Point{X: 200, Y: 100})
+	if open.Peek() {
+		t.Error("a tap outside left it open")
 	}
 }
 
@@ -195,6 +247,86 @@ func TestSwipeRow(t *testing.T) {
 		t.Errorf("down the list: open %v", ui.Untrack(s.Open))
 	}
 	tt.FingerUp(ui.Point{X: 151, Y: 100})
+}
+
+// A row at rest builds no actions: nothing of the actions' color then sits
+// behind the face, whose edges an over-scrolling list scales, and a line of
+// that color shows through (#2931). Swiping builds them, the action's tap
+// closes the row, and the actions go again once it rests closed.
+func TestSwipeRowActionsOffRest(t *testing.T) {
+	var s SwipeState
+	deleted, taps := 0, 0
+	tt := ui.NewTester(func() {
+		ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true, OnTap: func() { deleted++ }}}},
+				func() {
+					ui.Box().Style(style.Height(60), style.Width(style.Fill)).OnClick(func() { taps++ })
+				})
+			ui.Box().Style(style.Height(1000), style.NoShrink(true))
+		})
+	}, 300, 200)
+	hasDelete := func() bool { return slices.Contains(tt.Texts(), "Delete") }
+	if hasDelete() {
+		t.Error("at rest, the row builds its actions")
+	}
+	swipe(tt, ui.Point{X: 280, Y: 30}, ui.Point{X: 170, Y: 30})
+	if !ui.Untrack(s.Open) {
+		t.Fatal("swiped, it stays closed")
+	}
+	if !hasDelete() {
+		t.Error("open, the row does not build its actions")
+	}
+	tt.FingerDown(ui.Point{X: 260, Y: 30})
+	tt.FingerUp(ui.Point{X: 260, Y: 30})
+	advance(tt, time.Second)
+	if deleted != 1 || ui.Untrack(s.Open) {
+		t.Fatalf("tapping the action: %d deletes, open %v", deleted, ui.Untrack(s.Open))
+	}
+	if hasDelete() {
+		t.Error("closed again, the row keeps its actions")
+	}
+	// A tap at rest reaches the content, not actions that are not there.
+	tt.FingerDown(ui.Point{X: 260, Y: 30})
+	tt.FingerUp(ui.Point{X: 260, Y: 30})
+	advance(tt, time.Second)
+	if taps == 0 || deleted != 1 {
+		t.Errorf("a tap at rest: %d taps, %d deletes", taps, deleted)
+	}
+}
+
+// Closing, a row's actions stay under the face as it slides back over
+// them, as they did when they were always built: the edge it has not
+// covered yet still shows them, until it is back.
+func TestSwipeRowClosesOverActions(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true}}},
+			func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)) })
+	}, 300, 200)
+	at := func() color.RGBA {
+		img := tt.Image()
+		k := img.Bounds().Dx() / 300
+		return img.RGBAAt(295*k, 30*k)
+	}
+	rest := at()
+	swipe(tt, ui.Point{X: 280, Y: 30}, ui.Point{X: 170, Y: 30})
+	action := at()
+	if action == rest {
+		t.Fatal("open, the row's edge does not show its action")
+	}
+	s.Close()
+	tt.Advance(16 * time.Millisecond)
+	tt.Advance(16 * time.Millisecond)
+	if got := at(); got != action {
+		t.Errorf("two frames into closing, the row's edge shows %v, not the action's %v", got, action)
+	}
+	advance(tt, time.Second)
+	if got := at(); got != rest {
+		t.Errorf("closed, the row's edge shows %v, not the face's %v", got, rest)
+	}
+	if slices.Contains(tt.Texts(), "Delete") {
+		t.Error("closed, the row keeps its actions")
+	}
 }
 
 // Two fingers pinch a Zoomable around the point between them, and a
@@ -391,5 +523,118 @@ func TestSheetCancelsTimers(t *testing.T) {
 	tt.Frame()
 	if n := tt.Timers(); n != 0 {
 		t.Errorf("the sheet left %d timers set", n)
+	}
+}
+
+// A sheet pulled up past its last detent, and a drawer pulled on past
+// open, show their color at the window's edge they leave, not what is
+// under them, and go back as the finger lifts.
+func TestPulledPastShowsNoGap(t *testing.T) {
+	red := style.RGB(255, 0, 0)
+	page := func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(red))
+	}
+	for _, tc := range []struct {
+		name       string
+		view       func(open *ui.Signal[bool])
+		from, to   ui.Point
+		edge, mine ui.Point // a point at the edge it leaves, and one in it at rest
+	}{
+		{"sheet", func(open *ui.Signal[bool]) {
+			Sheet(open, SheetOptions{Detents: []float32{0.3, 0.6}}, func() {
+				ui.Box().Style(style.Width(style.Fill), style.Grow(1))
+			})
+		}, ui.Point{X: 200, Y: 650}, ui.Point{X: 200, Y: 0}, ui.Point{X: 6, Y: 797}, ui.Point{X: 200, Y: 700}},
+		{"drawer", func(open *ui.Signal[bool]) {
+			Drawer(open, DrawerOptions{Width: 200}, func() {})
+		}, ui.Point{X: 100, Y: 400}, ui.Point{X: 400, Y: 400}, ui.Point{X: 3, Y: 400}, ui.Point{X: 150, Y: 400}},
+	} {
+		open := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			page()
+			tc.view(open)
+		}, 400, 800)
+		advance(tt, 2*time.Second)
+		rest := tt.Image().RGBAAt(int(tc.mine.X), int(tc.mine.Y))
+		tt.FingerDown(tc.from)
+		for i := 1; i <= 10; i++ {
+			f := float32(i) / 10
+			tt.FingerMove(ui.Point{X: tc.from.X + (tc.to.X-tc.from.X)*f, Y: tc.from.Y + (tc.to.Y-tc.from.Y)*f})
+			tt.Advance(16 * time.Millisecond)
+		}
+		advance(tt, 200*time.Millisecond)
+		if got := tt.Image().RGBAAt(int(tc.edge.X), int(tc.edge.Y)); got != rest {
+			t.Errorf("%s pulled past: %v at the edge it left, its color %v", tc.name, got, rest)
+		}
+		tt.FingerUp(tc.to)
+		advance(tt, 2*time.Second)
+		if !open.Peek() || tt.Image().RGBAAt(int(tc.mine.X), int(tc.mine.Y)) != rest {
+			t.Errorf("%s let go: open %v", tc.name, open.Peek())
+		}
+	}
+}
+
+// An action with an Icon shows it above its label, as Mail's swipe
+// actions; one without keeps its label in the middle.
+func TestSwipeRowActionIcon(t *testing.T) {
+	var s SwipeState
+	icon := ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>`))
+	archived := 0
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{
+			{Label: "Archive", Icon: icon, OnTap: func() { archived++ }},
+			{Label: "Delete", Destructive: true},
+		}}, func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)) })
+	}, 300, 200)
+	swipe(tt, ui.Point{X: 290, Y: 30}, ui.Point{X: 100, Y: 30})
+	if !ui.Untrack(s.Open) {
+		t.Fatal("swiped, it stays closed")
+	}
+	// The icon, white, is drawn above the middle of its action; the
+	// action without one has only its color there.
+	img := tt.Image()
+	k := img.Bounds().Dx() / 300
+	archive, _ := tt.Find("Archive")
+	x := int(archive.X + archive.W/2)
+	if c := img.RGBAAt(x*k, 20*k); c.R < 200 || c.G < 200 || c.B < 200 {
+		t.Errorf("above the middle of an action with an icon: %v, not its white icon", c)
+	}
+	del, _ := tt.Find("Delete")
+	if c := img.RGBAAt(int(del.X+del.W/2)*k, 20*k); c.G > 150 {
+		t.Errorf("above the middle of an action without an icon: %v, not its color", c)
+	}
+	tt.Click("Archive")
+	advance(tt, time.Second)
+	if archived != 1 {
+		t.Errorf("tapping the action with an icon: %d archives", archived)
+	}
+}
+
+// Rounded actions are tiles a little in from the row's edges: the row's
+// corner shows the page, the tile's middle its color.
+func TestSwipeRowRounded(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{Rounded: true, Trailing: []SwipeAction{{Label: "Delete", Destructive: true}}},
+			func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)) })
+	}, 300, 200)
+	swipe(tt, ui.Point{X: 280, Y: 30}, ui.Point{X: 170, Y: 30})
+	if !ui.Untrack(s.Open) {
+		t.Fatal("swiped, it stays closed")
+	}
+	img := tt.Image()
+	k := img.Bounds().Dx() / 300
+	corner, middle := img.RGBAAt(298*k, 1*k), img.RGBAAt(260*k, 30*k)
+	if corner == middle {
+		t.Errorf("the row's corner shows the tile's color %v", middle)
+	}
+	if middle.R < 150 || middle.G > 150 {
+		t.Errorf("the tile's middle is %v, not its Danger color", middle)
+	}
+	// The tile stands apart from the face as from the row's edge.
+	tile, _ := tt.Find("Delete")
+	face := 300 + ui.Untrack(s.offset().Get)
+	if gap, edge := tile.X-face, 300-(tile.X+tile.W); gap < swipeTileInset-0.5 || gap > edge+0.5 || gap < edge-0.5 {
+		t.Errorf("the tile %v: %v from the face, %v from the row's edge", tile, gap, edge)
 	}
 }

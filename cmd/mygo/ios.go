@@ -602,6 +602,7 @@ func checkPrivateAPIs(bin string) error {
 // buildIOS builds the app for iOS: a signed .ipa for devices (and the App
 // Store), or with simulator an .app for the simulator.
 func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
+	c = c.forIOS()
 	t, err := newIOSToolchain(c, simulator)
 	if err != nil {
 		return nil, err
@@ -613,18 +614,8 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 	var prof *profile
 	if !simulator {
 		// Before building: no point building for a profile that isn't there.
-		if prof, err = pickProfile(c, c.IOS.Distribution, ""); err != nil {
+		if prof, err = signingProfile(c, exts); err != nil {
 			return nil, err
-		}
-		if _, err := prof.signingEntitlements(c); err != nil {
-			return nil, err
-		}
-		logf("Signing with %q (%s, team %s) as %s", prof.name, prof.kind, prof.team, prof.identityName)
-		if err := pickExtensionProfiles(c, exts, c.IOS.Distribution, "", prof); err != nil {
-			return nil, err
-		}
-		for _, e := range exts {
-			logf("Signing %s with %q (%s)", e.name, e.prof.name, e.prof.kind)
 		}
 	}
 	name := "ios-arm64"
@@ -645,9 +636,10 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 	}
 	if err == nil {
 		tk.set("signing")
-		if simulator {
+		switch {
+		case simulator:
 			err = signForSimulator(bundle)
-		} else {
+		case prof != nil:
 			err = prof.sign(opts.work, bundle, c, exts)
 		}
 	}
@@ -664,6 +656,30 @@ func buildIOS(c *Config, opts buildOptions, simulator bool) ([]string, error) {
 		return nil, err
 	}
 	return []string{filepath.Join(out, filepath.Base(artifact))}, nil
+}
+
+// signingProfile picks the provisioning profiles that sign the app for
+// devices, and its extensions: none for an unsigned build.
+func signingProfile(c *Config, exts []*iosExtension) (*profile, error) {
+	if c.IOS.Distribution == "unsigned" {
+		logf("Not signing: ios.distribution is unsigned")
+		return nil, nil
+	}
+	prof, err := pickProfile(c, c.IOS.Distribution, "")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := prof.signingEntitlements(c); err != nil {
+		return nil, err
+	}
+	logf("Signing with %q (%s, team %s) as %s", prof.name, prof.kind, prof.team, prof.identityName)
+	if err := pickExtensionProfiles(c, exts, c.IOS.Distribution, "", prof); err != nil {
+		return nil, err
+	}
+	for _, e := range exts {
+		logf("Signing %s with %q (%s)", e.name, e.prof.name, e.prof.kind)
+	}
+	return prof, nil
 }
 
 func runQuiet(name string, args ...string) error {

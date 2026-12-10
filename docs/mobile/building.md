@@ -10,12 +10,16 @@ mygo build -platform android/arm64   # one ABI: arm64, arm or amd64
 ```
 
 The `.ipa` is signed with the installed provisioning profile that best
-fits the app's identifier and `ios.distribution` (`app-store` by default,
+fits the app's identifier (`ios.identifier` when it is set: the bundle
+identifier of an app settled before it moved to MyGo, which must update the
+app it replaces) and `ios.distribution` (`app-store` by default,
 which is also TestFlight's), whose certificate is in the keychain; it
 carries the privacy manifest App Store Connect asks for, made from what the
 app's code uses, unless the project has its own
 `ios/PrivacyInfo.xcprivacy`. The CLI refuses a build that names Apple's private methods, which App
-Review turns down.
+Review turns down. With `ios.distribution` set to `unsigned`, the `.ipa`
+has no signature or profile and the build needs neither, for one signed
+later, as a sideloading tool signs it.
 
 The `.aab` is what Google Play takes, the `.apk` what other stores and
 devices install. Release builds are signed with `android.keystore`, its
@@ -132,7 +136,7 @@ export default defineConfig({
 `webcredentials:example.com`, stays as it is); the app ID needs the capability
 Associated Domains, and the host an `apple-app-site-association` file.
 `android.appLinks` adds a verified intent filter per host (`*.example.com`
-takes its subdomains), and each host serves
+takes its subdomains, `example.com/s` only that path), and each host serves
 `/.well-known/assetlinks.json` naming the app and its signing key.
 
 **Android's icon**: `android.adaptiveIcon` is the launcher icon of Android 8.0
@@ -145,7 +149,9 @@ both, with no storyboard: the CLI compiles them into the app's asset catalog
 and names them in `UILaunchScreen`. The image is a PNG at the size of a 3×
 screen, so a logo of 600×600 pixels takes 200×200 points. `android.splash` is
 the color of the screen the system shows while the app starts, under the
-app's icon.
+app's icon; `android.splashDark` is its color while the system is in dark
+mode, and `android.hideSplashIcon` leaves the icon off on Android 12 and
+later, for an app whose first screen shows its own logo.
 
 **Background modes**: `ios.backgroundModes` are the app's
 `UIBackgroundModes`, with those its plugins ask for.

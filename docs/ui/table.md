@@ -174,9 +174,11 @@ ui.Table(files, File.Key, cols, fileCell).SelectMany(chosen).
 
 ## Rows, selection, and scrolling
 
-Rows are `32` DIPs high by default. `RowHeight(h)` sets another fixed height,
-with each cell's content in the middle, as a denser table of a log; `0`
-measures each row to its tallest cell, at least `32`.
+Rows are as high as the header by default: 8 units of the theme's
+`Spacing`, `32` DIPs at the default 4, so a compact theme of 3 makes
+both `24`. `RowHeight(h)` sets another fixed height, with each cell's
+content in the middle, as a denser table of a log; `0` measures each row
+to its tallest cell, at least the header's height.
 
 Chosen and hovered rows are square from edge to edge, as in Finder's list
 view; `RoundRows()` rounds their corners, for a table in a sidebar or a
@@ -245,6 +247,25 @@ ui.Table(sheet, Line.Key, cols, lineCell).SelectMany(rows).CellSelect(cells).
 		Row:      s.Palette.Accent.Alpha(0.12),
 		Stripe:   s.Palette.Text.Alpha(0.04),
 	})
+```
+
+### Editing cells
+
+Cells holding an [EditableText](editable-text.md) edit in place: F2, and
+Return on macOS, edit the text of the cell at `Cursor`, keeping it.
+`TypeToEdit()` has text typed while the table has the focus edit that cell
+too, as a spreadsheet does: the first character replaces the cell's text,
+and editing goes on in the cell, with input methods composing there. Letters
+then no longer choose a row by its first letters (`RowLabel`).
+`EditChosen()` starts editing the cell from the app's own gestures, as a
+double click:
+
+```go
+var grid *ui.TableElement[int, int]
+grid = ui.Table(sheet, Line.Key, cols, func(i, col int) {
+	ui.EditableText(sheet[i].Cells[col])
+}).SelectMany(rows).CellSelect(cells).TypeToEdit().
+	OnActivate(func(int) { grid.EditChosen() })
 ```
 
 ## Accessibility

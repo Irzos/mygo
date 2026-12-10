@@ -53,10 +53,15 @@ the arrows move, as on the web's combobox pattern.
 options that `Popup` makes with `Item`. The options show as the user
 types, clicks the input or presses Down; `Filter` returns what they
 should match (what was typed, or `""` while they show for a click or
-Down, which shows them all). The input keeps the focus: Up and Down
-highlight an option, which is `Checked` for its `Checked` style, and
-Enter or a click chooses it, which sets `text` to its value and then runs
-its `OnClick`. `Empty` makes what the popup shows while it has no
+Down, which shows them all). The input keeps the focus: typing
+highlights the first option and Up and Down another, which is `Checked`
+for its `Checked` style, and Enter or a click chooses it, which sets `text` to its value and then runs
+its `OnClick`. An option that completes only part of the text, as a
+query's key whose values follow, calls `Suggest` in its `OnClick`: the
+options for the text it set show, filtered as if it were typed, the first
+highlighted. While the options are closed, the input's `OnTextKey` hears
+Up and Down before they show them, as a search field going through its
+history; the keys it leaves show the options. `Empty` makes what the popup shows while it has no
 options, which screen readers read out as it shows.
 
 ```go

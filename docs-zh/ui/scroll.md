@@ -96,6 +96,16 @@ ui.Dynamic(func() {
 })
 ```
 
+## 跟随末端
+
+`Element.FollowEnd` 让滚动容器在显示末端时，随着内容变多或容器变矮，始终让末端留在视野中，就像聊天或日志那样：在内容变化的同一帧里完成，不会有一帧显示内容被挪动。它从末端开始；滚离末端就不再跟随，滚回末端又会重新跟随。[List](list.md) 用 `ListElement.FollowEnd` 做同样的事。
+
+```go
+ui.ScrollView().FollowEnd().Children(func() {
+	ui.For(lines.Get, key, line)
+})
+```
+
 ## 粘性元素
 
 `s.Position(s.Sticky)` 的元素留在流中，在父元素显示期间被固定在外层的滚动容器之内：分区的标题停在顶部，它的行从下面滚过（见[布局](layout.md#定位)）。

@@ -127,6 +127,21 @@ func (st *viewState) writeText(b *strings.Builder, inf elemInfo, p ui.SelectedTe
 func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 	md := st.copyMarkdown(parts)
 	text := st.copyText(parts)
+	return clipboardData(text, st.copyHTML(parts, md, text), md)
+}
+
+// clipboardData is the text, the HTML body and the Markdown of a copy.
+func clipboardData(text, body, md string) transfer.Data {
+	return transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.Text, []byte(text)),
+		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
+		transfer.Bytes(transfer.Markdown, []byte(md)),
+	))
+}
+
+// copyHTML returns the HTML of the selected parts, whose Markdown is md
+// and text text.
+func (st *viewState) copyHTML(parts []ui.SelectedText, md, text string) string {
 	var body string
 	if owner, fm := st.inFrontmatter(parts); owner != nil {
 		// Metadata is not Markdown, which would read a comment as a
@@ -140,11 +155,7 @@ func (st *viewState) copyData(parts []ui.SelectedText) transfer.Data {
 		d.Set(md)
 		body = d.HTML()
 	}
-	return transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(text)),
-		transfer.Bytes(transfer.HTML, []byte(`<meta charset="utf-8">`+body)),
-		transfer.Bytes(transfer.Markdown, []byte(md)),
-	))
+	return body
 }
 
 // inFrontmatter returns the view and block of front matter that all the

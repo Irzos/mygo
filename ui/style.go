@@ -79,6 +79,10 @@ type cstyle struct {
 	// shows, an Image's picture's, which give way to the app's insets on
 	// both sides of an axis as an auto size does (composeStyle).
 	natural bool
+	// themeRadius says the widget's corners are made for a theme Radius
+	// of 6 and follow the theme's (composeStyle): Radius and Corners move
+	// by what the theme's Radius differs from 6, to no less than 0.
+	themeRadius bool
 	// AspectRatio makes the element's height its width divided by it, or
 	// its width its height times it when only the height is known, as
 	// CSS's aspect-ratio: 16.0 / 9 for a video. With neither set, a column
@@ -282,7 +286,12 @@ type cstyle struct {
 	// MaxLines cuts in place of "…". Like MaxLines, they apply to the
 	// element's own text.
 	Balance, Pretty bool
-	Ellipsis        string
+	// BreakAll breaks lines of the text between any two graphemes, within
+	// words too, as CSS's word-break: break-all and the platforms'
+	// character wrapping. The text inside the element takes it, unless it
+	// sets its own.
+	BreakAll bool
+	Ellipsis string
 	// SelectionColor is the highlight of selected text in place of the
 	// theme's Selection, as text on a colored bubble needs one that shows
 	// on it; CaretColor the color of the caret of text inputs, as CSS's
@@ -332,6 +341,13 @@ type cstyle struct {
 	// takes a widget's away, as a menu that should not move.
 	Transition  TransitionValue
 	Enter, Exit *cstyle
+
+	// AutoRows and AutoColumns size implicitly created grid rows and columns;
+	// AutoFlow controls grid auto-placement (FlowRow, FlowColumn, dense);
+	// Order sets flex/grid layout order among siblings.
+	AutoRows, AutoColumns style.TrackList
+	AutoFlow              style.GridFlow
+	Order                 int16
 
 	// set marks the units the attributes set (styleattr.Mask).
 	set [sa.MaskWords]uint64
@@ -421,6 +437,9 @@ type styleTable struct {
 	ids  map[uint64]uint32
 	same []uint32
 	list []cstyle
+	// meta holds a compact precomputed layout summary for each slot of list,
+	// avoiding scattered reads across cstyle during hot layout passes.
+	meta []layMeta
 	// hashes are the hashes of the slots' styles, once hashed is
 	// hashKnown: sweeps hash a style once. A style fresh made is hashed by
 	// the second sweep that keeps it (hashYoung, then hashOld): one made
@@ -461,13 +480,30 @@ type styleTable struct {
 	// pairs are merges (merged), compositions (engine.composeStyle) and
 	// diffs (diff) of two ids, by the two: what a thousand rows each make
 	// again. Sweeps empty it, and a change of the theme's spacing
-	// (composedAt) its compositions.
-	pairs      *[256]stylePair
-	composedAt float32
+	// (composedAt) or radius (composedRadius) its compositions.
+	pairs                      *[256]stylePair
+	composedAt, composedRadius float32
+	// rowBase, zstackBase and spacerBase cache the base style IDs of Row,
+	// ZStack and Spacer. Sweeps clear them.
+	rowBase, zstackBase, spacerBase uint32
+	// attrCache caches interned style IDs for short lists of constant
+	// plain/bundle attributes passed to Element.Style. Sweeps clear it.
+	attrCache *[attrCacheSize]attrCacheEntry
 	// scratch are styles attributes are decoded into, taken (take) up to
 	// taken.
 	scratch []*cstyle
 	taken   int
+}
+
+const (
+	attrCacheSize = 256
+	attrCacheMax  = 6
+)
+
+type attrCacheEntry struct {
+	n     uint8
+	id    uint32 // interned style ID + 1 (0 = empty)
+	attrs [attrCacheMax]style.Attr
 }
 
 // A stylePair is an entry of styleTable.pairs: what op made of a and b,
@@ -498,7 +534,7 @@ var styleTables atomic.Uint64
 func newStyleTable() styleTable {
 	var empty cstyle
 	return styleTable{serial: styleTables.Add(1) & (1<<32 - 1), ids: map[uint64]uint32{empty.hash(): 1}, same: []uint32{0}, list: []cstyle{empty},
-		hashes: []uint64{empty.hash()}, hashed: []uint8{hashKnown}, gens: []uint16{0}, pinned: []bool{true}, next: styleSweepAt, resolved: map[uint64]uint32{}, pairs: new([256]stylePair), composedAt: 1}
+		meta: []layMeta{{}}, hashes: []uint64{empty.hash()}, hashed: []uint8{hashKnown}, gens: []uint16{0}, pinned: []bool{true}, next: styleSweepAt, resolved: map[uint64]uint32{}, pairs: new([256]stylePair), composedAt: 1}
 }
 
 // merge copies the units o sets over s, the styles of its states joined
@@ -675,6 +711,7 @@ func (t *styleTable) reserve() uint32 {
 		panic("ui: more than 4M distinct styles in a window")
 	}
 	t.list = append(t.list, cstyle{})
+	t.meta = append(t.meta, layMeta{})
 	t.same = append(t.same, 0)
 	t.hashes = append(t.hashes, 0)
 	t.hashed = append(t.hashed, hashYoung)
@@ -687,6 +724,7 @@ func (t *styleTable) reserve() uint32 {
 // of it was given out.
 func (t *styleTable) unreserve(slot uint32) {
 	t.list[slot] = cstyle{}
+	t.meta[slot] = layMeta{}
 	t.free = append(t.free, slot)
 }
 
@@ -696,6 +734,7 @@ func (t *styleTable) commit(slot, same uint32) uint32 {
 	if !t.logical && t.list[slot].anyLogical() {
 		t.logical = true
 	}
+	t.updateMeta(slot)
 	t.same[slot], t.pinned[slot], t.hashed[slot] = same, false, hashYoung
 	t.grown++
 	return slot | uint32(t.gens[slot])<<styleSlotBits
@@ -719,13 +758,17 @@ func (t *styleTable) fresh(s *cstyle) uint32 {
 // styles to sweep.
 func (t *styleTable) own(id uint32, s *cstyle) uint32 {
 	if id != 0 && t.valid(id) && t.hashed[id&styleSlotMask] == hashOwn {
-		o := &t.list[id&styleSlotMask]
+		slot := id & styleSlotMask
+		o := &t.list[slot]
 		if mo, ms := sa.Mask(o.p()), sa.Mask(s.p()); *mo == *ms && !sa.HasStates(s.p()) {
 			// The same units, the only bytes either holds (an attribute
 			// writes the units it marks), and no states: those alone
 			// compared and copied, not all of a style.
-			if setUnits(o, s, ms) && !t.logical && o.logical() {
-				t.logical = true
+			if setUnits(o, s, ms) {
+				if !t.logical && o.logical() {
+					t.logical = true
+				}
+				t.updateMeta(slot)
 			}
 			return id
 		}
@@ -735,6 +778,7 @@ func (t *styleTable) own(id uint32, s *cstyle) uint32 {
 			if !t.logical && o.anyLogical() {
 				t.logical = true
 			}
+			t.updateMeta(slot)
 		}
 		return id
 	}
@@ -826,6 +870,10 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 	clear(t.states)
 	t.recent = [4]uint32{}
 	clear(t.pairs[:])
+	t.rowBase, t.zstackBase, t.spacerBase = 0, 0, 0
+	if t.attrCache != nil {
+		clear(t.attrCache[:])
+	}
 	n := 0
 	for slot := range t.list {
 		switch {
@@ -833,6 +881,7 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 			continue
 		case !live[slot]:
 			t.list[slot] = cstyle{} // drops what it points to
+			t.meta[slot] = layMeta{}
 			// A new generation now, so that ids of it kept (a bundle's,
 			// bundleID) name no style.
 			t.gens[slot] = (t.gens[slot] + 1) & styleGenMask
@@ -862,8 +911,12 @@ func (t *styleTable) sweep(held func(keep func(id uint32))) {
 	t.grown, t.next = 0, max(styleSweepAt, n)
 }
 
-// styleWords is the size of a Style in 8-byte words.
-const styleWords = unsafe.Sizeof(cstyle{}) / 8
+// styleWord is the size of the words a Style is made of, a pointer's:
+// 8 bytes, or 4 on 32-bit targets.
+const styleWord = unsafe.Sizeof(uintptr(0))
+
+// styleWords is the size of a Style in words.
+const styleWords = unsafe.Sizeof(cstyle{}) / styleWord
 
 // styleLayout is where a Style holds its value, from its type: which
 // bytes of a word are padding between fields (canon zeroes them), where
@@ -877,12 +930,12 @@ var styleLayout = func() (l struct {
 	strs  []uintptr
 	spans [][2]uintptr
 	// strWords are where the strings' words go in hash's lanes.
-	strWords []styleWord
+	strWords []styleLane
 }) {
-	if unsafe.Sizeof(cstyle{})%8 != 0 || unsafe.Alignof(cstyle{}) != 8 {
+	if unsafe.Sizeof(cstyle{})%styleWord != 0 || unsafe.Alignof(cstyle{}) < styleWord {
 		panic("ui: Style is not made of whole words")
 	}
-	var mask [styleWords]uint64
+	var mask [styleWords]uintptr
 	var walk func(t reflect.Type, at uintptr)
 	walk = func(t reflect.Type, at uintptr) {
 		switch t.Kind() {
@@ -906,12 +959,12 @@ var styleLayout = func() (l struct {
 			panic("ui: a Style holds a " + t.String())
 		}
 		for b := at; b < at+t.Size(); b++ {
-			mask[b/8] |= 0xff << (b % 8 * 8)
+			mask[b/styleWord] |= 0xff << (b % styleWord * 8)
 		}
 	}
 	walk(reflect.TypeFor[cstyle](), 0)
 	for i, m := range mask {
-		if m != ^uint64(0) {
+		if m != ^uintptr(0) {
 			l.pads = append(l.pads, stylePad{uint32(i), m})
 		}
 	}
@@ -919,7 +972,7 @@ var styleLayout = func() (l struct {
 	for _, at := range l.strs {
 		l.spans = append(l.spans, [2]uintptr{from, at})
 		from = at + unsafe.Sizeof("")
-		for w := at / 8; w < from/8; w++ {
+		for w := at / styleWord; w < from/styleWord; w++ {
 			l.strWords = append(l.strWords, styleWordAt(int(w)))
 		}
 	}
@@ -931,23 +984,23 @@ var styleLayout = func() (l struct {
 // of the fields in it.
 type stylePad struct {
 	i    uint32
-	keep uint64
+	keep uintptr
 }
 
-// A styleWord is where a word of a Style goes in hash: its lane, and how
+// A styleLane is where a word of a Style goes in hash: its lane, and how
 // far later words of the lane turn it.
-type styleWord struct {
+type styleLane struct {
 	lane, rot int
 }
 
 // styleWordAt returns where word i goes in hash's lanes.
-func styleWordAt(i int) styleWord {
+func styleWordAt(i int) styleLane {
 	steps := (int(styleWords) - 1 - i) / 8 // the lane's words after it
-	return styleWord{i % 8, steps * 7 % 64}
+	return styleLane{i % 8, steps * 7 % 64}
 }
 
 // words returns the words of s.
-func (s *cstyle) words() *[styleWords]uint64 { return (*[styleWords]uint64)(unsafe.Pointer(s)) }
+func (s *cstyle) words() *[styleWords]uintptr { return (*[styleWords]uintptr)(unsafe.Pointer(s)) }
 
 // canon zeroes the padding between the fields of s, which copies of a
 // style made field by field may not have kept zero, so that equal styles
@@ -998,25 +1051,25 @@ func (s *cstyle) hash() uint64 {
 	var a, b, c, d, e, f, g, h uint64
 	i := 0
 	for ; i+8 <= len(w); i += 8 {
-		a = bits.RotateLeft64(a, 7) ^ w[i]
-		b = bits.RotateLeft64(b, 7) ^ w[i+1]
-		c = bits.RotateLeft64(c, 7) ^ w[i+2]
-		d = bits.RotateLeft64(d, 7) ^ w[i+3]
-		e = bits.RotateLeft64(e, 7) ^ w[i+4]
-		f = bits.RotateLeft64(f, 7) ^ w[i+5]
-		g = bits.RotateLeft64(g, 7) ^ w[i+6]
-		h = bits.RotateLeft64(h, 7) ^ w[i+7]
+		a = bits.RotateLeft64(a, 7) ^ uint64(w[i])
+		b = bits.RotateLeft64(b, 7) ^ uint64(w[i+1])
+		c = bits.RotateLeft64(c, 7) ^ uint64(w[i+2])
+		d = bits.RotateLeft64(d, 7) ^ uint64(w[i+3])
+		e = bits.RotateLeft64(e, 7) ^ uint64(w[i+4])
+		f = bits.RotateLeft64(f, 7) ^ uint64(w[i+5])
+		g = bits.RotateLeft64(g, 7) ^ uint64(w[i+6])
+		h = bits.RotateLeft64(h, 7) ^ uint64(w[i+7])
 	}
 	lanes := [8]uint64{a, b, c, d, e, f, g, h}
 	for ; i < len(w); i++ {
-		lanes[i%8] = bits.RotateLeft64(lanes[i%8], 7) ^ w[i]
+		lanes[i%8] = bits.RotateLeft64(lanes[i%8], 7) ^ uint64(w[i])
 	}
 	// The strings by their text: their words, which fold in as any
 	// other, folded out.
 	for k, at := range styleLayout.strs {
 		p := unsafe.Add(unsafe.Pointer(s), at)
 		for j, sw := range styleLayout.strWords[2*k : 2*k+2] {
-			lanes[sw.lane&7] ^= bits.RotateLeft64(*(*uint64)(unsafe.Add(p, 8*j)), sw.rot)
+			lanes[sw.lane&7] ^= bits.RotateLeft64(uint64(*(*uintptr)(unsafe.Add(p, styleWord*uintptr(j)))), sw.rot)
 		}
 		if str := *(*string)(p); str != "" {
 			lanes[k&7] ^= uint64(len(str)) | uint64(str[0])<<32 | uint64(str[len(str)/2])<<40 | uint64(str[len(str)-1])<<48
@@ -1208,7 +1261,8 @@ func styleDiff(a, b *cstyle) uint32 {
 		a.MinWidth != b.MinWidth || a.MinHeight != b.MinHeight || a.MaxWidth != b.MaxWidth ||
 		a.MaxHeight != b.MaxHeight || a.Padding != b.Padding || a.Gap != b.Gap || a.Grow != b.Grow || a.yieldGrow != b.yieldGrow ||
 		a.GapX != b.GapX || a.GapY != b.GapY || a.Wrap != b.Wrap || a.AlignContent != b.AlignContent ||
-		a.Columns != b.Columns || a.Rows != b.Rows || a.JustifyItems != b.JustifyItems ||
+		a.Columns != b.Columns || a.Rows != b.Rows || a.AutoRows != b.AutoRows || a.AutoColumns != b.AutoColumns ||
+		a.AutoFlow != b.AutoFlow || a.Order != b.Order || a.JustifyItems != b.JustifyItems ||
 		a.JustifySelf != b.JustifySelf || a.ColumnStart != b.ColumnStart || a.RowStart != b.RowStart ||
 		a.ColumnSpan != b.ColumnSpan || a.RowSpan != b.RowSpan ||
 		a.NoShrink != b.NoShrink || a.Basis != b.Basis || a.Shrink != b.Shrink || a.Align != b.Align || a.Justify != b.Justify ||
@@ -1259,7 +1313,7 @@ func textDiff(a, b *cstyle) uint32 {
 		a.Italic != b.Italic || a.LineHeight != b.LineHeight || a.LetterSpacing != b.LetterSpacing ||
 		a.TextAlign != b.TextAlign || a.MaxLines != b.MaxLines || a.NoWrap != b.NoWrap || a.SingleLine != b.SingleLine ||
 		a.FixedLineHeight != b.FixedLineHeight || a.FontFeatures != b.FontFeatures || a.TabSize != b.TabSize ||
-		a.Balance != b.Balance || a.Pretty != b.Pretty || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift {
+		a.Balance != b.Balance || a.Pretty != b.Pretty || a.BreakAll != b.BreakAll || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift {
 		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
 	}
 	if a.TextColor != b.TextColor || a.Underline != b.Underline || a.Strikethrough != b.Strikethrough ||

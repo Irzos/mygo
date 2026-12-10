@@ -26,12 +26,19 @@ import (
 // top (top, topOff) as the heights above it are measured. Paragraphs far
 // from the view give their layouts up (maxLaid), keeping their heights.
 type textEdit struct {
-	e  *engine
-	id nodeID
+	e   *engine
+	id  nodeID
+	gen uint32
 	// value is the app's text, or buf its buffer: one of them.
 	value *Signal[string]
 	buf   *TextBuffer
 	multi bool
+	// baseline is the first baseline of a TextInput as a layout last read
+	// it (firstBaseline), and baselineRead says one did: where its text
+	// moves it, as a fallback font's taller ascent does, the input lays out
+	// again, and what lines up with it follows.
+	baseline     float32
+	baselineRead bool
 	// lines bound a text area's height in lines, from lines[0] up to
 	// lines[1], unless lines[1] is 0 (TextAreaElement.Lines).
 	lines [2]int
@@ -90,8 +97,11 @@ type textEdit struct {
 	// frame while a press drags past its edges, at dragAt in the
 	// element.
 	noWrap bool
-	drag   func()
-	dragAt Point
+	// breakAll breaks a text area's lines between any graphemes
+	// (s.BreakAll).
+	breakAll bool
+	drag     func()
+	dragAt   Point
 	// vis is the selection as the arrows left it in text of both
 	// directions (textedit_visual.go).
 	vis          visualSel
@@ -177,7 +187,7 @@ const maxLaid = 512
 
 // newTextEdit returns the editor of the element id, editing value or buf.
 func newTextEdit(e *engine, id nodeID, value *Signal[string], buf *TextBuffer, multi bool) *textEdit {
-	ed := &textEdit{e: e, id: id, value: value, buf: buf, multi: multi, width: -1}
+	ed := &textEdit{e: e, id: id, gen: e.n(id).gen, value: value, buf: buf, multi: multi, width: -1}
 	if buf != nil {
 		snap := buf.Snapshot()
 		ed.load(rope.TextOf(snap.root))
@@ -432,7 +442,7 @@ func (ed *textEdit) params(s string) text.Params {
 	p := text.Params{Text: s, Style: ed.ts, KeepSpaces: true, RTL: ed.rtl}
 	if ed.multi && ed.width < inf {
 		// NoWrap aligns the lines in the width, past which they go.
-		p.Width, p.Align, p.NoWrap = max(ed.width, 1), ed.align, ed.noWrap
+		p.Width, p.Align, p.NoWrap, p.BreakAll = max(ed.width, 1), ed.align, ed.noWrap, ed.breakAll
 	} else {
 		p.NoWrap = true
 	}
@@ -448,10 +458,11 @@ func (ed *textEdit) setWidth(width float32) {
 	tst := ed.e.textStyleOf(ed.id)
 	ts, rtl := tst.ts, ed.e.rtlAt(ed.id)
 	align, noWrap := textAlign(tst.align, rtl), ed.multi && tst.noWrap
-	if ts == ed.ts && width == ed.width && align == ed.align && rtl == ed.rtl && noWrap == ed.noWrap {
+	breakAll := ed.multi && ed.e.breakAll(tst.breakAll)
+	if ts == ed.ts && width == ed.width && align == ed.align && rtl == ed.rtl && noWrap == ed.noWrap && breakAll == ed.breakAll {
 		return
 	}
-	ed.ts, ed.width, ed.align, ed.rtl, ed.noWrap = ts, width, align, rtl, noWrap
+	ed.ts, ed.width, ed.align, ed.rtl, ed.noWrap, ed.breakAll = ts, width, align, rtl, noWrap, breakAll
 	ed.geo++
 	_, _, lh := ed.e.text.Metrics(ts)
 	ed.lineH = lh
@@ -628,13 +639,15 @@ func (ed *textEdit) firstBaseline() (float32, bool) {
 	}
 	l := ed.layoutOf(0)
 	if len(l.Lines) == 0 {
+		ed.baseline, ed.baselineRead = 0, true
 		return 0, false
 	}
 	y := t
 	if !ed.multi {
 		y += max((ed.e.n(ed.id).h-t-b-l.Height)/2, 0)
 	}
-	return y + l.Lines[0].Baseline, true
+	ed.baseline, ed.baselineRead = y+l.Lines[0].Baseline, true
+	return ed.baseline, true
 }
 
 // caretRoom returns the width paragraphs wrap at in a box w wide: the
@@ -891,29 +904,51 @@ func (ed *textEdit) sel() (int, int) {
 	return min(ed.caret, ed.anchor), max(ed.caret, ed.anchor)
 }
 
-// changed repaints the input, lays it out again when it is a text area,
-// and tells the input method, once the frame is made.
+// changed repaints the input, lays it out again when it is a text area
+// or when the first baseline a layout lined up with moved, and tells the
+// input method, once the frame is made.
 func (ed *textEdit) changed() {
+	ed.change()
+	ed.revealAround()
+}
+
+// change is changed without showing the caret around the input.
+func (ed *textEdit) change() {
 	ed.reveal = true
 	bits := dirtyPaint | dirtyAccess
 	if ed.multi {
 		bits |= dirtyLayout
+	} else if was := ed.baseline; ed.baselineRead {
+		if b, _ := ed.firstBaseline(); b != was {
+			bits |= dirtyLayout
+		}
 	}
 	ed.e.mark(ed.id, bits)
 	ed.blink()
+}
+
+// revealAround has a text area as high as its text (Lines) show its caret
+// through the scroll containers around it once the frame is laid out, as
+// it shows it within itself: it scrolls only while its text passes its
+// max lines.
+func (ed *textEdit) revealAround() {
+	if ed.multi && ed.lines[1] > 0 && ed.e.focused == ed.id {
+		ed.e.revealFocus = true
+	}
 }
 
 // appChanged repaints the input after the app set its text, and lays it
 // out again: the view stays where it is, as a log the app appends to
 // stays where the wheel put it, rather than going to the caret.
 func (ed *textEdit) appChanged() {
-	ed.changed()
+	ed.change()
 	ed.reveal = false
 }
 
 // moved repaints the input after the caret moved.
 func (ed *textEdit) moved() {
 	ed.reveal = true
+	ed.revealAround()
 	ed.hist.last = editOther
 	ed.e.mark(ed.id, dirtyPaint|dirtyAccess)
 	ed.blink()
@@ -937,4 +972,11 @@ func (ed *textEdit) clean(s string) string {
 		s = strings.ReplaceAll(s, "\n", " ")
 	}
 	return s
+}
+
+// alive reports whether the field is still there: its node not removed,
+// its id not another's.
+func (ed *textEdit) alive() bool {
+	n := ed.e.n(ed.id)
+	return n.gen == ed.gen && n.flags&flagRemoved == 0
 }

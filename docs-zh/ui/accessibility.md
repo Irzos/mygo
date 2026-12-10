@@ -64,7 +64,7 @@ ui.Row().Style(s.Gap(6)).Children(func() {
 - `PositionInSet(pos, size)` 给出元素在整个集合中的位置，用于只创建可见条目的列表（“第 12 项，共 50 项”）。列表框的选项、菜单的菜单项和标签列表的标签没有设置时，会像浏览器那样在同类的兄弟元素中计数。
 - `Controls(target)` 指明元素所控制的元素，例如展开按钮所控制的区域；屏幕阅读器会提示用户跳转过去。
 - `Lang(tag)` 设置元素内部文本的语言，是一个 BCP 47 标签，文本栈会按这种语言绘制文本，例如把日语的汉字与中文区分开。
-- `LabelledBy(label)` 用另一个元素为元素命名，例如表单中输入框旁的标签；`Description(text)` 和 `DescribedBy(desc)` 给出名称之外的说明，例如名称之后读出的帮助文本。
+- `LabelledBy(label)` 用另一个元素为元素命名，例如表单中输入框旁的标签；`Description(text)` 和 `DescribedBy(desc)` 给出名称之外的说明，例如名称之后读出的帮助文本：组件中的每次调用各占一行，事件处理函数中的调用共用一行。
 - `Invalid(v)` 表示输入的内容无效，`ErrorMessage(msg)` 指向说明原因的元素。
 - `ActiveDescendant(child)` 指出字段保持焦点时高亮的选项，例如组合框的选项（`ComboboxBase` 会自己设置）。
 - `Sort(dir)` 说明表格的行按该元素作为表头的那一列以什么顺序排序。
@@ -86,7 +86,7 @@ ui.Text("直").Lang("ja")
 - `Level(n)` 是标题的级别，或树中条目的深度，从 1 开始。
 - `Current(kind)` 表示元素是周围元素中的当前项（`aria-current`）：`CurrentPage`、`CurrentStep`、`CurrentLocation`、`CurrentDate`、`CurrentTime`、`CurrentItem` 或 `CurrentNone`。
 - `RoleDescription(s)` 用用户的语言为角色命名，例如一组幻灯片组成的“carousel”（`aria-roledescription`）。
-- `HasPopup(kind)` 是元素打开的弹出层的类型：`PopupMenu`、`PopupListBox`、`PopupTree`、`PopupGrid`、`PopupDialog` 或 `PopupNone`。菜单按钮（`MenuButton`、`Element.Menu`、`MenuBase`）自己声明 `PopupMenu`。
+- `HasPopup(kind)` 是元素打开的弹出层的类型：`PopupMenu`、`PopupListBox`、`PopupTree`、`PopupGrid`、`PopupDialog` 或 `PopupNone`。菜单按钮（`MenuButton`、`Element.Menu`、`MenuBase`、`Element.MenuBase`）自己声明 `PopupMenu`。
 - `Orientation(o)` 表示元素沿 `ui.Vertical` 或 `ui.Horizontal` 方向排列（`aria-orientation`）；它只做说明。
 - `KeyShortcuts(mods, key)` 指出按下或聚焦元素的按键（`aria-keyshortcuts`），写法与平台菜单相同；用 `Shortcut` 处理该按键。每个按键调用一次。
 - `Multiselectable(v)`、`ReadOnly(v)` 和 `Multiline(on)` 说明可以选择多个条目的列表，以及你自己的字段。

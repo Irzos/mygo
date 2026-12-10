@@ -5,8 +5,10 @@
 `ui.MenuButton` makes a button showing a label and a down arrow that
 opens a menu below it on a click, or on Enter, Space, Down or Up while
 focused. The build function runs each time the menu opens, reading the
-app's current state without following it (`Peek` for signals); each
-item's `OnClick` runs after the menu closes:
+app's current state (`Peek` for signals: the system's menus don't change
+as they show, and a drawn menu
+[follows](context-menu.md#following-the-apps-state) what it reads with
+`Get`); each item's `OnClick` runs after the menu closes:
 
 ```go
 sortBy := ui.NewSignal("Name")
@@ -97,7 +99,9 @@ another opening closes it.
 
 `Panel` styles the menu's panel, and each submenu's, over the theme's
 look, as `Menu.Style` does, for a menu that wears an app's own surface;
-`Item` styles the row of each item, under the highlight:
+`Item` styles the row of each item, under the highlight, as
+`Menu.ItemStyle` does; `Separator` styles the line of each separator, as
+`Menu.SeparatorStyle` does. The menu's own styles go over the options':
 
 ```go
 moreOpen := ui.NewSignal(false)
@@ -109,6 +113,7 @@ ui.Button("").Label("More").Children(func() {
 	Open:      moreOpen,
 	Panel:     s.Of(s.Background(s.Hex("#1f2937")), s.Radius(12)),
 	Item:      s.Of(s.Padding(2, 8), s.Radius(6)),
+	Separator: s.Margin(4, 8),
 })
 
 // Later, on an event from elsewhere:
@@ -138,6 +143,10 @@ m.Popup(func(panel ui.Element) {
 	})
 })
 ```
+
+`Element.MenuBase(open)` attaches the same menu to an element the app
+made, keeping its look: a [split button](split-button.md#built-by-the-app)
+arrow, or any other element that opens an app-built menu.
 
 `Submenu`, made in the menu's `Popup`, returns the parts of a submenu:
 its `Trigger` is an item of the menu that opens it beside it as the

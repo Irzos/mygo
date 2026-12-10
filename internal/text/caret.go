@@ -70,12 +70,19 @@ func (l *Layout) visualStops(li int) []caretStop {
 			}
 		}
 	}
-	// Keep trimmed spaces and empty lines navigable too.
+	// Keep trimmed spaces and empty lines navigable too. The end of a
+	// line that breaks there is its own upstream: hit there, the caret
+	// stays on the line rather than going to the start of the next.
+	soft := li+1 < len(l.Lines) && l.Lines[li+1].Start == line.End
 	first, _ := slices.BinarySearch(bounds, line.Start)
 	for k := first; k < len(bounds) && bounds[k] <= line.End; k++ {
 		at := bounds[k]
 		if !seen[at-line.Start] {
-			stops = append(stops, caretStop{CaretPosition{at, Downstream}, carets[at-line.Start], 0})
+			affinity := Downstream
+			if at == line.End && soft && at > line.Start {
+				affinity = Upstream
+			}
+			stops = append(stops, caretStop{CaretPosition{at, affinity}, carets[at-line.Start], 0})
 		}
 	}
 	if len(stops) == 0 {
@@ -222,8 +229,9 @@ func (l *Layout) SelectionRanges(a, b CaretPosition) []Range {
 	ai, bi := l.caretLine(a), l.caretLine(b)
 	ax, _, _ := l.CaretAt(a)
 	bx, _, _ := l.CaretAt(b)
+	aPos := a
 	if ai > bi {
-		ai, bi, ax, bx = bi, ai, bx, ax
+		ai, bi, ax, bx, aPos = bi, ai, bx, ax, b
 	}
 	var ranges []Range
 	for li := ai; li <= bi; li++ {
@@ -262,8 +270,19 @@ func (l *Layout) SelectionRanges(a, b CaretPosition) []Range {
 				ranges = append(ranges, Range{start, end})
 			}
 		}
-		if li < bi && li+1 < len(l.Lines) && l.Lines[li+1].Start > line.End {
-			ranges = append(ranges, Range{line.End, l.Lines[li+1].Start})
+		if li < bi && li+1 < len(l.Lines) {
+			trim := line.End
+			if !l.Params.KeepSpaces {
+				for trim > line.Start && hangs(l.Runes[trim-1]) {
+					trim--
+				}
+			}
+			if li == ai && aPos.Index > trim && aPos.Index <= line.End {
+				trim = aPos.Index
+			}
+			if trim < l.Lines[li+1].Start {
+				ranges = append(ranges, Range{trim, l.Lines[li+1].Start})
+			}
 		}
 	}
 	slices.SortFunc(ranges, func(a, b Range) int { return a.Start - b.Start })

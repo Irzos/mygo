@@ -11,7 +11,15 @@ import (
 
 // Making the device takes tens of milliseconds, which the first frame
 // of a window then does not wait out.
-func init() { prepareGPU = vulkan.Prepare }
+func init() {
+	prepareGPU = func(s platform.Surface, ready func()) bool {
+		var p platform.DMABUFPresenter
+		if s != nil {
+			p = s.Native().DMABUF
+		}
+		return vulkan.Prepare(p, ready)
+	}
+}
 
 // newGPURenderer returns a Vulkan renderer for a surface showing frames
 // as DMA-BUFs (GTK 4's), which draws them into memory the surface shows

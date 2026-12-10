@@ -306,7 +306,7 @@ func sameKey(a, b any) bool {
 // through groups, has the key k.
 func (e *engine) siblingKeyed(id nodeID, k any) bool {
 	p := e.n(id).parent
-	for p != 0 && e.n(p).kind == kindGroup && e.ext[p] == nil {
+	for p != 0 && e.n(p).kind == kindGroup && e.ext[p] == nil && e.nodeKey(p) == nil {
 		p = e.n(p).parent
 	}
 	found := false
@@ -319,11 +319,11 @@ func (e *engine) siblingKeyed(id nodeID, k any) bool {
 			if e.replacing != 0 && e.n(c).parent == e.replacing && c != e.building {
 				continue // what a Dynamic making its elements anew replaces
 			}
-			if x := e.ext[c]; x != nil && sameKey(x.key, k) {
+			if ck := e.nodeKey(c); ck != nil && sameKey(ck, k) {
 				found = true
 				return
 			}
-			if e.n(c).kind == kindGroup && e.ext[c] == nil {
+			if e.n(c).kind == kindGroup && e.ext[c] == nil && e.nodeKey(c) == nil {
 				walk(e.n(c).first)
 			}
 		}

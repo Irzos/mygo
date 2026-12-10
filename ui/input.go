@@ -117,7 +117,8 @@ type shortcut struct {
 
 // Shortcut runs fn when key is pressed with mods, anywhere in the window,
 // unless the element with the focus takes it, for as long as the component
-// calling it lasts.
+// calling it lasts. A field taking text takes the keys that type, as J or
+// Shift+J (FocusTakesText): Cmd+S runs in it, S types.
 func Shortcut(mods Modifiers, key Key, fn func()) {
 	shortcutWhen(here(), mods, key, nil, fn)
 }
@@ -128,7 +129,7 @@ func shortcutWhen(c *Context, mods Modifiers, key Key, when func() bool, fn func
 		panic(madeOutside())
 	}
 	e := c.e
-	s := &shortcut{mods: mods, key: key, fn: fn, at: c.parent, when: when}
+	s := &shortcut{mods: mods, key: key, fn: fn, at: e.kept(c.parent), when: when}
 	e.shortcuts = append(e.shortcuts, s)
 	reactive.OnCleanup(func() {
 		for i, o := range e.shortcuts {
@@ -656,14 +657,22 @@ func (e *engine) hitUnder(p Point) (hit, under nodeID) {
 }
 
 // setUnder moves what the pointer is over, for the scroll bars, to id:
-// the scroll containers it entered or left paint anew.
+// the scroll containers it entered or left paint anew. Those holding both
+// the old node and the new one keep the pointer, and their bars as they
+// are: moving between the controls of an overflowing container draws no
+// frame for it.
 func (e *engine) setUnder(id nodeID) {
 	if id == e.under {
 		return
 	}
-	for _, c := range [2]nodeID{e.under, id} {
-		for a := c; a != 0; a = e.n(a).parent {
+	old := e.under
+	for _, c := range [2][2]nodeID{{old, id}, {id, old}} {
+		for a := c[0]; a != 0; a = e.n(a).parent {
 			if e.n(a).flags&flagRemoved != 0 {
+				break
+			}
+			if c[1] != 0 && e.n(c[1]).flags&flagRemoved == 0 && e.within(c[1], a) {
+				// a and every ancestor of it hold both.
 				break
 			}
 			e.barsHover(a)
@@ -686,8 +695,9 @@ func (e *engine) track(p Point) {
 	for id := e.hovered; id != 0; id = e.n(id).parent {
 		if xe := e.ext[id]; xe != nil && xe.onMove != nil {
 			r := e.absRect(id)
+			at := e.unpose(id, p)
 			fn := xe.onMove
-			e.handle(func() { fn(p.X-r.X, p.Y-r.Y) })
+			e.handle(func() { fn(at.X-r.X, at.Y-r.Y) })
 			break
 		}
 	}
@@ -698,6 +708,9 @@ func (e *engine) track(p Point) {
 	for ; id != 0 && t == nil; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil {
 			t, _ = x.widget.(pointerTracker)
+			if sc := x.selecting(); sc != nil {
+				t = sc
+			}
 		}
 		if t != nil {
 			break
@@ -1257,7 +1270,7 @@ func (e *engine) key(k KeyEvent) bool {
 		e.activateKey(k) {
 		return true
 	}
-	if s := e.shortcutFor(k.Mods, k.Key); s != nil {
+	if s := e.shortcutFor(k.Mods, k.Key); s != nil && !e.leavesToText(k) {
 		e.repeat = k.Repeat
 		e.handle(s.fn)
 		e.repeat = false
@@ -1280,13 +1293,12 @@ func (e *engine) key(k KeyEvent) bool {
 		e.setFocus(0, false)
 		// An Escape nothing took is the window's too: a flyout closes on
 		// it (surface.Conn.Escape).
-		if k.Mods == 0 && e.escape != nil {
-			e.escape()
+		if k.Mods == 0 && e.escape != nil && e.escape() {
 			return true
 		}
 		// On a touch screen it is the system's back (Android's), which
-		// goes on to the Back key: letting go of the focus is not taking
-		// it.
+		// goes on to the Back key: letting go of the focus, or a window
+		// closing nothing, is not taking it.
 		return e.touch == nil
 	}
 	// What nothing took scrolls the container around the focus, or under
@@ -1338,6 +1350,16 @@ func typingKey(k KeyEvent) bool {
 		return true
 	}
 	return k.Key >= Key0 && k.Key <= Key9 || k.Key >= KeyA && k.Key <= KeyZ
+}
+
+// leavesToText reports whether k types and the focus takes text, which a
+// shortcut of k leaves the key to: a field takes the keys that type
+// before the shortcuts of the window and of its ancestors, as AppKit's
+// text views and the web's fields do, else J moving down a list would
+// never type in its filter. Alt types only as the Mac's Option, in a
+// browser too; elsewhere Alt+F is a chord.
+func (e *engine) leavesToText(k KeyEvent) bool {
+	return typingKey(k) && (k.Mods&Alt == 0 || platform.MacKeys || platform.MacBrowser) && e.ctx.FocusTakesText()
 }
 
 // moveFocus moves the focus to the next node that takes it, in tree
@@ -1424,9 +1446,10 @@ func (e *engine) revealRect(id nodeID, r Rect, pad float32) {
 		// The pad gives way to r, which shows whole when it fits.
 		px := min(pad*k, max((box.W-r.W)/2, 0))
 		py := min(pad*k, max((box.H-r.H)/2, 0))
-		// What goes on under the bottom inset, as under the keyboard,
-		// is out of view there.
-		box.H = max(box.H-x.under*k, 0)
+		// What goes on under the top or bottom inset, as under a bar or the
+		// keyboard, is out of view there.
+		box.Y += x.underTop * k
+		box.H = max(box.H-(x.under+x.underTop)*k, 0)
 		if x.virt != nil {
 			// A virtual container scrolls itself; where the row lands is
 			// known once it has placed its rows again.
@@ -1505,16 +1528,25 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 				// One that snaps, to the next place it rests at.
 				return true, false
 			}
-			off, _, _ := x.virt.bar()
-			took := false
-			fn := x.onScroll
-			e.handle(func() { took = fn(hdx, hdy) })
-			if took {
-				if x.snap != nil && precise {
-					e.snap.scrolled(id)
+			if w, ok := x.virt.(wheeler); ok && !x.appScroll && !precise && !e.reduceMotion {
+				// A wheel's notches glide, as in a scroll container; a
+				// touchpad's small moves already follow the fingers.
+				if gx, gy := w.notch(hdx, hdy); gx != 0 || gy != 0 {
+					e.wheelScroll(id, gx, gy)
+					return true, gx != 0
 				}
-				now, _, _ := x.virt.bar()
-				return true, now == off
+			} else {
+				off, _, _ := x.virt.bar()
+				took := false
+				fn := x.onScroll
+				e.handle(func() { took = fn(hdx, hdy) })
+				if took {
+					if x.snap != nil && precise {
+						e.snap.scrolled(id)
+					}
+					now, _, _ := x.virt.bar()
+					return true, now == off
+				}
 			}
 		}
 		st := e.style(id)

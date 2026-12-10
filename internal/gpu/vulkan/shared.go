@@ -23,7 +23,8 @@ import (
 // keeps its command buffers, its memory and its images. Submitting to the
 // queue takes the device's lock, as renderers of other threads (Frames)
 // submit too; everything else Vulkan synchronizes itself, or belongs to
-// one renderer. The device goes with its last renderer.
+// one renderer. The device goes with its last renderer; the instance stays
+// (makeInstance).
 //
 // Vulkan draws on the GPU only: unless MYGO_GPU=1, a system with no GPU
 // device (gpuDeviceIn, as internal/linux's OpenGL probe finds) does not
@@ -31,8 +32,8 @@ import (
 // the CPU, slower than MyGo's own CPU renderer, and costs as much memory
 // as a driver, never loads; and a device Vulkan says is a CPU is refused.
 // MYGO_GPU_DEVICE picks a device among several, by its index in Vulkan's
-// order or by a part of its name; otherwise an integrated GPU, which
-// costs less power, comes before a discrete one.
+// order or by a part of its name; otherwise the first GPU in Vulkan's
+// order, the one GTK composites with (pickDevice).
 
 // ErrNoGPU is the error of renderers made where Vulkan has no device on a
 // GPU: surfaces draw in memory then, on the CPU.
@@ -122,7 +123,7 @@ func acquireDevice(software bool) (*device, error) {
 		// not: Vulkan has none on a GPU, as the current one's choice found.
 		return nil, ErrNoGPU
 	}
-	if !software && !gpuDeviceIn("/", os.Getenv("GALLIUM_DRIVER")) {
+	if !software && !hasGPU() {
 		return nil, ErrNoGPU
 	}
 	d, err := newDevice(software)
@@ -173,6 +174,10 @@ func (d *device) release() {
 	}
 	d.destroy()
 }
+
+// hasGPU reports whether the system has a device Vulkan could draw on
+// (gpuDeviceIn).
+func hasGPU() bool { return gpuDeviceIn("/", os.Getenv("GALLIUM_DRIVER")) }
 
 // displayOnly are DRM drivers that only show what the CPU drew.
 var displayOnly = map[string]bool{
@@ -232,29 +237,69 @@ func newDevice(software bool) (*device, error) {
 	return d, nil
 }
 
-// init makes the instance and the device of d, which destroy frees, made
-// or not.
-func (d *device) init(software bool) error {
-	api := uint32(apiVersion11)
-	if loader.enumerateInstanceVer != 0 {
-		var v uint32
-		call(loader.enumerateInstanceVer, uintptr(unsafe.Pointer(&v)))
-		if v < apiVersion11 {
-			return errors.New("vulkan: the loader has Vulkan 1.0 alone")
+// The process has one Vulkan instance, made with its first device and
+// kept until it exits: devices come and go, the instance stays. GTK's
+// Vulkan renderer has an instance of its own in the process, and NVIDIA's
+// driver keeps process-wide state its instances set up and tear down
+// (the libwayland entry points of its Wayland WSI): an instance made on
+// another thread while GTK realized a window on the main thread had GTK
+// call a NULL pointer (#2965), and destroying an instance breaks the WSI
+// of the others there. So the instance is made on the thread that first
+// asks for a device, which is the main thread for windows (Prepare, New),
+// where GTK makes and uses its own; Prepare has GTK make its own first.
+// The instance costs the driver little: the device is what is heavy.
+var instance struct {
+	once   sync.Once
+	handle uintptr
+	funcs  instanceFuncs
+	api    uint32 // the version devices are made for
+	err    error
+}
+
+// makeInstance makes the process's Vulkan instance, the first time, on the
+// calling thread, and reports why it could not.
+func makeInstance() error {
+	instance.once.Do(func() {
+		if instance.err = load(); instance.err != nil {
+			return
 		}
-		api = min(v&^0xFFF, apiVersion13)
-	} else {
-		return errors.New("vulkan: the loader has Vulkan 1.0 alone")
+		instance.handle, instance.api, instance.err = createInstance(&instance.funcs)
+	})
+	return instance.err
+}
+
+// createInstance makes a Vulkan instance, loading its functions into f,
+// and returns it with the API version devices are made for.
+func createInstance(f *instanceFuncs) (uintptr, uint32, error) {
+	if loader.enumerateInstanceVer == 0 {
+		return 0, 0, errors.New("vulkan: the loader has Vulkan 1.0 alone")
 	}
+	var v uint32
+	call(loader.enumerateInstanceVer, uintptr(unsafe.Pointer(&v)))
+	if v < apiVersion11 {
+		return 0, 0, errors.New("vulkan: the loader has Vulkan 1.0 alone")
+	}
+	api := min(v&^0xFFF, apiVersion13)
 	app := applicationInfo{sType: stApplicationInfo, engineName: cstr("MyGo"), apiVersion: api}
 	ci := instanceCreateInfo{sType: stInstanceCreateInfo, app: &app}
-	if err := check("vkCreateInstance", call(loader.createInstance, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&d.instance)))); err != nil {
+	var handle uintptr
+	if err := check("vkCreateInstance", call(loader.createInstance, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&handle)))); err != nil {
+		return 0, 0, err
+	}
+	if err := f.load(handle); err != nil {
+		return 0, 0, err
+	}
+	return handle, api, nil
+}
+
+// init makes the device of d, on the process's instance, which destroy
+// frees, made or not.
+func (d *device) init(software bool) error {
+	if err := makeInstance(); err != nil {
 		return err
 	}
-	if err := d.inst.load(d.instance); err != nil {
-		return err
-	}
-	c, err := d.choose(software, api)
+	d.instance, d.inst = instance.handle, instance.funcs
+	c, err := d.choose(software, instance.api)
 	if err != nil {
 		return err
 	}
@@ -279,7 +324,23 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 	for i, p := range phys[:n] {
 		cands = append(cands, d.examine(i, p, api))
 	}
-	pick := os.Getenv("MYGO_GPU_DEVICE")
+	return pickDevice(cands, os.Getenv("MYGO_GPU_DEVICE"), software)
+}
+
+// pickDevice picks the device to draw with among cands, in Vulkan's
+// order, with pick the device MYGO_GPU_DEVICE asks for: its index or a
+// part of its name. It takes the first GPU that can draw, as GTK's
+// Vulkan renderer takes the first device with a graphics queue, so that
+// the toolkit composites frames drawn on its own GPU. A frame drawn on
+// another GPU would cross between the two in every frame GTK composites,
+// in the one format GPUs of different vendors share (linear), which
+// NVIDIA's driver fails to import from an Intel GPU, and GTK then
+// crashes (#2981). Both processes' lists are in the same order: Vulkan's
+// loader lists discrete GPUs first, and Mesa's device-select layer moves
+// the compositor's GPU, or the one MESA_VK_DEVICE_SELECT names, to the
+// front. A device drawing on the CPU (lavapipe) is taken only with
+// software, and only where there is no GPU.
+func pickDevice(cands []*candidate, pick string, software bool) (*candidate, error) {
 	var best *candidate
 	var why []string
 	for _, c := range cands {
@@ -299,7 +360,7 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 			why = append(why, c.name+": "+c.usable)
 			continue
 		}
-		if best == nil || rank(c.kind) > rank(best.kind) {
+		if best == nil || best.kind == physicalDeviceTypeCPU && c.kind != physicalDeviceTypeCPU {
 			best = c
 		}
 	}
@@ -310,22 +371,6 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 		return nil, fmt.Errorf("%w (%s)", ErrNoGPU, strings.Join(why, "; "))
 	}
 	return best, nil
-}
-
-// rank orders the kinds of devices: an integrated GPU first, which costs
-// less power than a discrete one, a CPU last.
-func rank(kind uint32) int {
-	switch kind {
-	case physicalDeviceTypeIntegrated:
-		return 4
-	case physicalDeviceTypeDiscrete:
-		return 3
-	case physicalDeviceTypeVirtual:
-		return 2
-	case physicalDeviceTypeCPU:
-		return 0
-	}
-	return 1
 }
 
 // examine finds what a physical device has, and whether it can draw.
@@ -690,10 +735,7 @@ func (d *device) destroy() {
 		call(d.vk.destroyDevice, d.dev, 0)
 		d.dev = 0
 	}
-	if d.instance != 0 {
-		call(d.inst.destroyInstance, d.instance, 0)
-		d.instance = 0
-	}
+	d.instance = 0 // the process's, which stays (makeInstance)
 }
 
 // memoryType returns the index of a memory type among bits that has the

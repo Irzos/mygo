@@ -48,8 +48,9 @@ type WebViewOptions struct {
 	// instead of its page. It suits a document that fills its own height in
 	// a native reader, rather than a page that scrolls itself. The wheel
 	// and the touchpad over the web view scroll the native UI as over its
-	// own elements, on macOS, Windows and Linux; a touchpad's pinch still
-	// goes to the page.
+	// own elements, and on iOS and Android so does a finger's vertical
+	// drag; a pinch, a tap, a long press and a horizontal drag still go to
+	// the page.
 	ScrollToContainer bool
 }
 

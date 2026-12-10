@@ -40,7 +40,8 @@ type ForStoreValue[T any] interface {
 func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, row func(item *Store[T])) {
 	f := &forStoreList[T, K]{key: hashableKey(key), row: row}
 	f.c = here()
-	f.id = f.c.group()
+	f.group = f.c.group()
+	f.id = f.group.id
 	f.e = f.c.e
 	f.rows = map[K]*forStoreRow[T, K]{}
 	f.seen = map[K]bool{}
@@ -64,7 +65,7 @@ func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, r
 	default:
 		get, _ = asyncRead(x).(func() []T)
 	}
-	reactive.NewWatch(get, func(list, _ []T) { f.update(list) }, nil)
+	watchWhile(f.alive, get, func(list, _ []T) { f.update(list) }, nil)
 }
 
 // forStoreRow is a row of a ForStore: its group, its owner, its item and key,
@@ -82,13 +83,14 @@ type forStoreRow[T any, K comparable] struct {
 
 // forStoreList is what a ForStore keeps: its rows by key, and how it makes them.
 type forStoreList[T any, K comparable] struct {
-	c    *Context
-	e    *engine
-	id   nodeID
-	key  func(T) K
-	row  func(*Store[T])
-	kind *reactive.StoreKind
-	same func(a, b T) bool
+	c     *Context
+	e     *engine
+	id    nodeID
+	group Element
+	key   func(T) K
+	row   func(*Store[T])
+	kind  *reactive.StoreKind
+	same  func(a, b T) bool
 
 	rows map[K]*forStoreRow[T, K]
 	// leaving are the rows whose keys went, on their way out: one comes
@@ -110,6 +112,17 @@ type forStoreList[T any, K comparable] struct {
 	view  *reactive.View
 	shape *Signal[struct{}]
 	stale bool
+}
+
+// alive reports whether the ForStore's group is still there; once it is
+// not, the rows' bindings go.
+func (f *forStoreList[T, K]) alive() bool {
+	if f.group.node() != 0 {
+		return true
+	}
+	f.dispose()
+	f.rows, f.leaving, f.odd, f.oddLeaving, f.order = nil, nil, nil, nil, nil
+	return false
 }
 
 func (f *forStoreList[T, K]) dispose() {
@@ -134,7 +147,7 @@ func (f *forStoreList[T, K]) follow(src *Store[[]T]) {
 	f.src = src
 	f.shape = reactive.NewSignalFunc(struct{}{}, nil).OwnedWrite()
 	f.view = reactive.AddView(src, f)
-	reactive.NewWatch(func() []T {
+	watchWhile(f.alive, func() []T {
 		f.shape.Get()
 		return src.Peek()
 	}, func(list, _ []T) {
@@ -242,7 +255,7 @@ func (f *forStoreList[T, K]) newRow(k K, item T, i int) *forStoreRow[T, K] {
 	r.group = e.alloc(kindGroup)
 	r.gen = e.n(r.group).gen
 	e.insert(f.id, r.group, 0)
-	e.x(r.group).key = k
+	e.setNodeKey(r.group, k)
 	if f.src != nil {
 		r.at = func() *T { return f.at(r) }
 		r.node = reactive.NewElement(f.view, r.at, f.kind, func() { f.moved(r) })
@@ -279,8 +292,13 @@ func (f *forStoreList[T, K]) depart(r *forStoreRow[T, K]) bool {
 	if f.src != nil {
 		reactive.Detach(r.node, r.item)
 	}
-	f.e.x(r.group).owner = r.owner
-	return f.e.depart(r.group)
+	if f.e.motion != nil && (f.e.hasExit || f.e.matches != nil) {
+		f.e.x(r.group).owner = r.owner
+		return f.e.motion.leave(f.e, r.group)
+	}
+	f.e.remove(r.group)
+	r.owner.Dispose()
+	return false
 }
 
 // update keeps, moves, makes and removes the rows for list.

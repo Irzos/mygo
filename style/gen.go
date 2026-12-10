@@ -51,13 +51,14 @@ var kinds = map[string]kind{
 		enc: "a, p = uint64(len(v)), unsafe.Pointer(unsafe.StringData(v))", dec: "unsafe.String((*byte)(p), int(a))", unset: `v == ""`},
 	"align":    enumKind("Alignment"),
 	"axis":     enumKind("Axis"),
+	"gridflow": enumKind("GridFlow"),
 	"position": enumKind("PositionMode"),
 	"overflow": enumKind("OverflowMode"),
 	"cursor":   enumKind("CursorShape"),
 	"line":     enumKind("LineStyle"),
 	"weight": {typ: "Weight", words: true, constraint: "WeightValue", consts: map[string]string{"int": "Weight(x)"},
 		enc: "a = uint64(int64(v))", dec: "Weight(int64(a))", unset: "v == 0"},
-	"tracks": {typ: "TrackList", constraint: "TracksValue", enc: "p = unsafe.Pointer(v.l)", dec: "TrackList{(*[]Track)(p)}", unset: "v.l == nil"},
+	"tracks": {typ: "TrackList", constraint: "TracksValue", enc: "p = unsafe.Pointer(v.l)", dec: "TrackList{(*trackListData)(p)}", unset: "v.l == nil"},
 	"inset":  {typ: "Inset", constraint: "InsetValue", enc: "p = unsafe.Pointer(&v)", dec: "*(*Inset)(p)", unset: "!v.IsSet()"},
 }
 
@@ -184,6 +185,12 @@ children fill its cells row by row, or go where ColumnStart and RowStart
 put them, and the grid adds rows, fitting their content, as they need
 them.`},
 	{"Rows", "Rows", "tracks", `sets the rows of a grid, as Columns its columns.`},
+	{"AutoRows", "AutoRows", "tracks", `sets the track sizes of implicitly created rows of a grid, cycling
+through the tracks when more than one is given, as CSS's grid-auto-rows.`},
+	{"AutoColumns", "AutoColumns", "tracks", `sets the track sizes of implicitly created columns of a grid, cycling
+through the tracks when more than one is given, as CSS's grid-auto-columns.`},
+	{"AutoFlow", "AutoFlow", "gridflow", `controls how auto-placed items fill a grid: FlowRow (default),
+FlowColumn, FlowRowDense or FlowColumnDense, as CSS's grid-auto-flow.`},
 	{"JustifyItems", "JustifyItems", "align", `places a grid's children in their cells horizontally (Stretch by
 default); Align places them vertically.`},
 	{"JustifySelf", "JustifySelf", "align", `places the element in its grid cell horizontally, over its grid's
@@ -193,6 +200,8 @@ JustifyItems, as AlignSelf does vertically.`},
 	{"ColumnSpan", "ColumnSpan", "int16", `makes the element span that many columns of its grid, a negative
 span every column to the last the grid sets.`},
 	{"RowSpan", "RowSpan", "int16", `makes the element span that many rows of its grid, as ColumnSpan.`},
+	{"Order", "Order", "int16", `sets the layout order of a flex or grid item among its siblings (0 by
+default; lower values come first, ties keep tree order), as CSS's order.`},
 	{"Position", "Position", "position", `takes the element out of its parent's flow: Absolute places it by
 Top, Right, Bottom and Left from the parent's edges inside its border
 (CSS's padding box), of which their percentages are; Sticky leaves it
@@ -244,8 +253,7 @@ collapses out, moving its siblings, and changing, it opens and closes a
 panel, with a transition.`},
 	{"Cursor", "Cursor", "cursor", `is the pointer's shape over the element.`},
 	{"Blur", "Blur", "num", `blurs the element and what is in it by that many DIPs, as an Enter
-or Exit crossing through a blur. Its code comes with transitions': it
-blurs in apps with a transition.`},
+or Exit crossing through a blur.`},
 	{"Font", "Font", "string", `is the family of the text inside the element (the theme's when no
 element sets it). Text properties are inherited by the text inside the
 element, as in CSS.`},
@@ -307,7 +315,7 @@ the caret, as a field drawing its own does.`},
 
 // custom are the attributes of one value written by statements of their
 // own (prop.decode, prop.eval): the sides of edges, the parts of a pose,
-// the opacity and the underlines.
+// the opacity, the underlines and BreakAll.
 var custom = []customProp{
 	{prop: prop{fn: "PaddingX", unit: "PaddingLeft", kind: "num", doc: `is the padding on the left and the right, the other sides staying.`},
 		decode: "a, _, _ := sa.Words(x)\nputSide(d, &paddingX, f32(a))", eval: "a, _, p := sa.Words(x)\nputSide(d, &paddingX, readNumber(a, p))"},
@@ -367,6 +375,14 @@ var custom = []customProp{
 		decode: "a, _, _ := sa.Words(x)\nputUnderline(d, a != 0, true)", eval: "a, _, p := sa.Words(x)\nputUnderline(d, sa.Read[bool](sa.Src(a), p), true)"},
 	{prop: prop{fn: "DottedUnderline", unit: "DottedUnderline", kind: "bool", doc: `underlines the text in dots, over a WavyUnderline.`},
 		decode: "a, _, _ := sa.Words(x)\nputUnderline(d, a != 0, false)", eval: "a, _, p := sa.Words(x)\nputUnderline(d, sa.Read[bool](sa.Src(a), p), false)"},
+	{prop: prop{fn: "BreakAll", unit: "BreakAll", kind: "bool", doc: `breaks the lines of the text between any two graphemes, within words
+too, as CSS's word-break: break-all and the platforms' character
+wrapping: a log line, a path or JSON fills each line rather than moving
+a long word to the next. A letter with its marks or an emoji stays whole,
+the spaces ending a line hang, and selecting or copying the text gives
+it as it is. NoWrap wins over it. The text inside the element takes it,
+unless it sets its own.`},
+		decode: "a, _, _ := sa.Words(x)\nputBreakAll(d, a != 0)", eval: "a, _, p := sa.Words(x)\nputBreakAll(d, sa.Read[bool](sa.Src(a), p))"},
 }
 
 func main() {
@@ -384,7 +400,7 @@ import (
 
 `)
 	seen := map[string]bool{}
-	for _, name := range []string{"len", "offset", "num", "int16", "int", "bool", "color", "string", "align", "axis", "position", "overflow", "cursor", "line", "weight", "tracks", "inset"} {
+	for _, name := range []string{"len", "offset", "num", "int16", "int", "bool", "color", "string", "align", "axis", "gridflow", "position", "overflow", "cursor", "line", "weight", "tracks", "inset"} {
 		k := kinds[name]
 		if !seen[k.constraint] {
 			seen[k.constraint] = true

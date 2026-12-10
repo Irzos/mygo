@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/reactive"
@@ -26,7 +27,14 @@ func Text[V StringValue](v V) Element {
 				return el
 			}
 		}
-		e.setText(id, s)
+		if e.n(id).kind == kindText {
+			// Fresh text node: c.add already marked parent and left id dirty
+			// with tcache.ok == false. Inside a RichText, c.add turns it into
+			// kindRun, which still needs setText to notify e.inline.runChanged.
+			e.texts[id] = s
+		} else {
+			e.setText(id, s)
+		}
 		return el
 	}
 	bindString(v, func(s string) { e.setText(id, s) })
@@ -132,6 +140,9 @@ type textStyle struct {
 	// Pretty, Ellipsis).
 	balance, pretty bool
 	ellipsis        string
+	// breakAll breaks its lines between any graphemes (s.BreakAll), as
+	// the nearest element setting it says.
+	breakAll bool
 }
 
 // lineDeco is how a text draws its underlines and strikethroughs, past
@@ -164,7 +175,7 @@ var textUnitsMask = [sa.MaskWords]uint64{
 		1<<(sa.UStrikethrough-64) | 1<<(sa.UFixedLineHeight-64) | 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) |
 		1<<(sa.UDecorationColor-64) | 1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UBaselineShift-64) | 1<<(sa.UTextBackground-64) |
 		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.UBalance-64) | 1<<(sa.UPretty-64) | 1<<(sa.UEllipsis-64) | 1<<(sa.USelectionColor-64) |
+		1<<(sa.UBalance-64) | 1<<(sa.UPretty-64) | 1<<(sa.UBreakAll-64) | 1<<(sa.UEllipsis-64) | 1<<(sa.USelectionColor-64) |
 		1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64),
 }
 
@@ -172,7 +183,8 @@ var rareTextUnitsMask = [sa.MaskWords]uint64{
 	1: 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) | 1<<(sa.UDecorationColor-64) |
 		1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UTextBackground-64) |
 		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.USelectionColor-64) | 1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64),
+		1<<(sa.USelectionColor-64) | 1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64) |
+		1<<(sa.UBreakAll-64),
 }
 
 // textStyleOf returns the inherited text style of id.
@@ -184,7 +196,7 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	// The nearest element whose style sets a property gives it, a zero
 	// an attribute gave too: s.Italic(false) inside italics is upright.
 	var italic, famSet, colorSet, alignSet, linesSet, wrapSet, lhSet, waveSet bool
-	var italicSet, underSet, strikeSet, lsSet, tabSet bool
+	var italicSet, underSet, strikeSet, lsSet, tabSet, breakSet bool
 	var lang, features string
 	for p := id; p != 0; p = e.n(p).parent {
 		if lang == "" {
@@ -258,6 +270,9 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 			}
 			if !tabSet && s.has(sa.UTabSize) {
 				tab, tabSet = s.TabSize, true
+			}
+			if !breakSet && s.has(sa.UBreakAll) {
+				out.breakAll, breakSet = s.BreakAll, true
 			}
 		}
 	}
@@ -479,14 +494,14 @@ func (e *engine) textHeight(id nodeID, width float32) float32 {
 func (e *engine) textWidest(id nodeID) float32 {
 	p, _ := e.textParams(id, 0.01)
 	p.MaxLines, p.Ellipsis, p.TruncateMiddle, p.TruncateStart = 0, "", false, false
-	key := widestWord{text: p.Text, spans: p.Spans, style: p.Style}
-	if m, ok := e.widest[id]; ok && m.text == key.text && m.spans == key.spans && m.style == key.style {
+	key := widestWord{text: p.Text, spans: p.Spans, style: p.Style, breakAll: p.BreakAll}
+	if m, ok := e.widest[id]; ok && m.text == key.text && m.spans == key.spans && m.style == key.style && m.breakAll == key.breakAll {
 		return m.w
 	}
 	p.NoBreakWords, p.Balance, p.Pretty = true, false, false
 	tc := &e.tcache[id]
 	sameKey := tc.l != nil && sameTextKey(&tc.l.Params, &p)
-	if sameKey && !p.RTL && p.Spans == "" && !p.KeepSpaces &&
+	if !p.BreakAll && sameKey && !p.RTL && p.Spans == "" && !p.KeepSpaces &&
 		tc.l.Params.Width == 0 && !tc.l.Truncated && !tc.l.Params.KeepSpaces {
 		if w, ok := widestPlainASCII(tc.l); ok {
 			return w
@@ -510,6 +525,7 @@ func (e *engine) textWidest(id nodeID) float32 {
 type widestWord struct {
 	text, spans string
 	style       text.Style
+	breakAll    bool
 	w           float32
 }
 
@@ -580,11 +596,12 @@ func widestPlainASCII(l *text.Layout) (float32, bool) {
 func (e *engine) textParams(id nodeID, width float32) (text.Params, textStyle) {
 	ts := e.textStyleOf(id)
 	p := text.Params{Text: e.texts[id], Style: ts.ts, NoWrap: ts.noWrap, MaxLines: ts.maxLines,
-		Balance: ts.balance, Pretty: ts.pretty, Ellipsis: ts.ellipsis}
+		Balance: ts.balance, Pretty: ts.pretty, Ellipsis: ts.ellipsis, BreakAll: ts.breakAll}
 	if p.Pretty && !e.prettyUsed {
 		e.prettyUsed = true
 		e.text.UsePretty()
 	}
+	p.BreakAll = e.breakAll(p.BreakAll)
 	if x := e.ext[id]; x != nil {
 		if s, ok := x.widget.(spanSource); ok {
 			p.Spans = s.spanParams()
@@ -605,6 +622,34 @@ func (e *engine) textParams(id nodeID, width float32) (text.Params, textStyle) {
 	p.RTL = e.rtlAt(id)
 	p.Align = textAlign(ts.align, p.RTL)
 	return p, ts
+}
+
+// uses is told by attributes as they are decoded (sa.Uses).
+type uses struct{}
+
+func init() { sa.Uses = uses{} }
+
+// useBreakAll is System.UseBreakAll once an s.BreakAll was made on: an
+// app that makes none links no breaking of lines between any graphemes.
+var useBreakAll atomic.Pointer[func(*text.System)]
+
+// breakAll returns on, turning breaking lines between any graphemes on in
+// the window's text system the first time.
+func (e *engine) breakAll(on bool) bool {
+	if on && !e.breakAllUsed {
+		if use := useBreakAll.Load(); use != nil {
+			e.breakAllUsed = true
+			(*use)(e.text)
+		}
+	}
+	return on
+}
+
+func (uses) BreakAll() {
+	if useBreakAll.Load() == nil {
+		use := (*text.System).UseBreakAll
+		useBreakAll.Store(&use)
+	}
 }
 
 // textAlign returns where a text aligned a lays out its lines, in an

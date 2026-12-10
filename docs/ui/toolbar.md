@@ -37,11 +37,12 @@ past the toolbar.
 Controls that do not fit go, from the last, into a menu at the toolbar's
 end, behind a » button named "More" in the app's language, which shows
 only then. Choosing an item clicks its control: a toggle's item is
-checked while it is on, a menu button's opens its menu as a submenu, and
-a split button has two, its action and its menu. A group of controls, as
-a `ToggleGroup`, is set apart by separators. Controls the app hides with
-`Hidden` are in neither the toolbar nor the menu. As the toolbar grows
-they come back; it lays out alone, without running the view again.
+checked while it is on, a menu button's opens its menu as a submenu, a
+`MenuBase`'s opens below the overflow button, and a split button has two,
+its action and its menu. A group of controls, as a `ToggleGroup`, is set
+apart by separators. Controls the app hides with `Hidden` are in neither
+the toolbar nor the menu. As the toolbar grows they come back; it lays
+out alone, without running the view again.
 
 ```go
 ui.Toolbar(func() {

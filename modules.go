@@ -698,10 +698,18 @@ type GlobalShortcutModule struct {
 	keyByID map[int]string
 	onKeys  map[int]func(string)
 	keys    map[int]string // what onKeys last heard
+	names   map[int]string // GlobalShortcutOptions.ID
 }
 
 // GlobalShortcutOptions describes a shortcut to GlobalShortcut.RegisterWith.
 type GlobalShortcutOptions struct {
+	// ID names the shortcut to desktops that bind shortcuts for apps (the
+	// GlobalShortcuts portal on Wayland), which keep the keys a user gave
+	// it by it, and which a user's configuration names it by, as
+	// Hyprland's global, "<app>:<ID>". The accelerator when empty: give
+	// one that says what the shortcut does ("toggle-window") and stays the
+	// same as the app changes its keys. IDs of the app's shortcuts differ.
+	ID string
 	// Description says what the shortcut does, such as "Stop all". Desktops
 	// that bind shortcuts for apps, as on Wayland, show it where they ask
 	// the user to confirm the shortcut and in their settings; empty, they
@@ -757,16 +765,30 @@ func (g *GlobalShortcutModule) RegisterWith(acc string, opts GlobalShortcutOptio
 		g.mu.Unlock()
 		return errors.New("mygo: shortcut " + key + " is already registered")
 	}
+	if opts.ID != "" {
+		for _, name := range g.names {
+			if name == opts.ID {
+				g.mu.Unlock()
+				return errors.New("mygo: another shortcut has the ID " + opts.ID)
+			}
+		}
+	}
 	g.next++
 	id := g.next
 	g.byKey[key] = id
+	if opts.ID != "" {
+		if g.names == nil {
+			g.names = map[int]string{}
+		}
+		g.names[id] = opts.ID
+	}
 	if opts.OnKeys != nil {
 		// Before the desktop hears of the shortcut: its answer may come
 		// while this call is on its way back.
 		g.onKeys[id] = opts.OnKeys
 	}
 	g.mu.Unlock()
-	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, opts.Description) }); err != nil {
+	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, platform.HotkeyOptions{Name: opts.ID, Description: opts.Description}) }); err != nil {
 		g.mu.Lock()
 		if g.byKey[key] == id {
 			delete(g.byKey, key)
@@ -829,7 +851,7 @@ func (g *GlobalShortcutModule) UnregisterAll() {
 		ids = append(ids, id)
 	}
 	g.byKey, g.byID, g.keyByID = map[string]int{}, map[int]func(){}, map[int]string{}
-	g.onKeys, g.keys = map[int]func(string){}, map[int]string{}
+	g.onKeys, g.keys, g.names = map[int]func(string){}, map[int]string{}, nil
 	g.mu.Unlock()
 	onMain(func() {
 		for _, id := range ids {
@@ -852,6 +874,7 @@ func (g *GlobalShortcutModule) pressed(id int) {
 func (g *GlobalShortcutModule) forgetKeys(id int) {
 	delete(g.onKeys, id)
 	delete(g.keys, id)
+	delete(g.names, id)
 }
 
 // bound tells a shortcut the keys the desktop has for it, when it has not

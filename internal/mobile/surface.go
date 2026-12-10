@@ -313,6 +313,14 @@ func (s *surface) SetStack(screens []platform.StackScreen) {
 
 func (s *surface) StackShown() { s.w.b.call(&wire.StackShown{ID: s.w.id}, nil) }
 
+// TitleScrolls is true on iOS, whose navigation bar collapses its large
+// title as the page scrolls under it.
+func (s *surface) TitleScrolls() bool { return runtime.GOOS == "ios" }
+
+func (s *surface) SetTitleScroll(y float64) {
+	s.w.b.call(&wire.SetTitleScroll{ID: s.w.id, Y: y}, nil)
+}
+
 func (s *surface) ShowMagnifier(x, y float64) {
 	s.w.b.call(&wire.ShowMagnifier{ID: s.w.id, X: x, Y: y}, nil)
 }
@@ -530,17 +538,23 @@ func (s *surface) mouse(e *wire.TouchEvent) {
 	if e.Buttons&2 != 0 {
 		button = 1
 	}
+	// A pen (Apple Pencil) is a pointer of its own, with its pressure, as on
+	// the desktop: what draws can tell it from a finger and a mouse.
+	pointer, pressure := platform.PointerMouse, 0.0
+	if e.Kind == "pen" {
+		pointer, pressure = platform.PointerPen, e.Pressure
+	}
 	switch e.Phase {
 	case "down":
 		s.mouseButton = button
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Button: button, Clicks: 1})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Button: button, Clicks: 1, Pointer: pointer, Pressure: pressure})
 	case "up":
 		// The one that went down: a release tells of none held any more.
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Button: s.mouseButton, Clicks: 1})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Button: s.mouseButton, Clicks: 1, Pointer: pointer})
 	case "cancel":
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
 	default:
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Pointer: pointer, Pressure: pressure})
 	}
 }
 
@@ -730,6 +744,14 @@ func (b *Backend) handleSurface(op uint64, r *wire.Reader, w *wire.Writer) bool 
 		reply := wire.AccessibilityActionReply{}
 		if s := sf(e.ID); s != nil {
 			reply.Handled = s.accessAction(e.Node, e.Action)
+		}
+		reply.Encode(w)
+	case wire.EventScrollsAt:
+		var e wire.ScrollsAtEvent
+		e.Decode(r)
+		reply := wire.ScrollsAtReply{}
+		if s := sf(e.ID); s != nil {
+			reply.Taken = s.send(platform.SurfaceEvent{Kind: platform.SurfaceScrollsAt, X: e.X, Y: e.Y, DY: e.DY})
 		}
 		reply.Encode(w)
 	default:

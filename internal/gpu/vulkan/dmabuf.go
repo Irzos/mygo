@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"os"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -611,8 +612,12 @@ var prepared struct {
 // on another goroutine, and ready, unless nil, runs there once it is, or
 // failed to be: loading the driver and making the device take tens of
 // milliseconds, which a window's first frame would otherwise wait out on
-// the main thread before the window shows.
-func Prepare(ready func()) bool {
+// the main thread before the window shows. It is called on the main
+// thread, with the surface p a renderer would show frames on, if any:
+// the toolkit sets up its own Vulkan first, as p's DMABUFFormats has it
+// do, and then the process's instance is made, there, before the device
+// is on the other goroutine (makeInstance says why).
+func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 	devices.Lock()
 	made := devices.current != nil
 	devices.Unlock()
@@ -626,6 +631,12 @@ func Prepare(ready func()) bool {
 	}
 	if !prepared.busy {
 		prepared.busy = true
+		if os.Getenv("MYGO_GPU") == "1" || hasGPU() {
+			if p != nil {
+				p.DMABUFFormats()
+			}
+			makeInstance() // its error is the device's, below
+		}
 		go func() {
 			if d, err := acquireDevice(false); err == nil {
 				d.keep()

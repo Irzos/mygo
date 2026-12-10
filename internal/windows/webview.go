@@ -202,7 +202,8 @@ func (w *window) creationFailed(hr uintptr) {
 // a web view made after another's creation failed. Asked for twice, it
 // got two controllers, the first never closed.
 func (w *window) asksAgain() bool {
-	return w.controller == 0 && w.webViewErr == nil && !w.creating
+	// A view the app gives (EmbedView) has no WebView2 to make.
+	return !w.foreign && w.controller == 0 && w.webViewErr == nil && !w.creating
 }
 
 func (w *window) setUp(controller uintptr) {
@@ -354,7 +355,15 @@ func (w *window) setUp(controller uintptr) {
 	}
 	w.b.applyWebViewTheme(w)
 	if w.IsFocused() {
-		w.focusWebView()
+		if w.inMenu {
+			// A menu loop reads the keys typed from the window's thread:
+			// the page, of WebView2's process, takes the keyboard once its
+			// menus close (giveKeyboardBack), or it reads some of their
+			// keys.
+			w.menusHaveKeyboard = true
+		} else {
+			w.focusWebView()
+		}
 	}
 
 	if !w.b.holdForCookies(w) {

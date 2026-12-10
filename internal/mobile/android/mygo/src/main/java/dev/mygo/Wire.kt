@@ -203,6 +203,7 @@ class CreateWindowCall(
     @JvmField var swipeNavigation: Boolean = false,
     @JvmField var pinchZoom: Boolean = false,
     @JvmField var noBackgroundThrottling: Boolean = false,
+    @JvmField var scrollToContainer: Boolean = false,
     @JvmField var parent: Long = 0L,
     @JvmField var viewType: String = "",
     @JvmField var viewArgs: String = "",
@@ -223,6 +224,7 @@ class CreateWindowCall(
         swipeNavigation = r.bool()
         pinchZoom = r.bool()
         noBackgroundThrottling = r.bool()
+        scrollToContainer = r.bool()
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
@@ -1295,6 +1297,60 @@ class SetTabTitleCall(
     }
 }
 
+class PresentSheetCall(
+    @JvmField var parent: Long = 0L,
+    @JvmField var child: Long = 0L,
+    @JvmField var detents: DoubleArray = DoubleArray(0),
+    @JvmField var noGrabber: Boolean = false,
+    @JvmField var noDismiss: Boolean = false,
+    @JvmField var cornerRadius: Double = 0.0,
+    @JvmField var undimmedUpTo: Double = 0.0,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        parent = r.int()
+        child = r.int()
+        detents = r.floats()
+        noGrabber = r.bool()
+        noDismiss = r.bool()
+        cornerRadius = r.float()
+        undimmedUpTo = r.float()
+        animated = r.bool()
+    }
+}
+
+class DismissSheetCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        animated = r.bool()
+    }
+}
+
+class SetSheetDetentCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var index: Long = 0L,
+    @JvmField var animated: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        index = r.int()
+        animated = r.bool()
+    }
+}
+
+class SetTitleScrollCall(
+    @JvmField var id: Long = 0L,
+    @JvmField var y: Double = 0.0,
+) {
+    constructor(r: WireReader) : this() {
+        id = r.int()
+        y = r.float()
+    }
+}
+
 /** The calls Go makes of the host, on the UI thread. */
 interface HostCalls {
     /** the app's bundle and the system's settings, asked once at start */
@@ -1436,6 +1492,14 @@ interface HostCalls {
     fun setFrameRate(c: SetFrameRateCall)
     /** a tab's title, which the bar shows */
     fun setTabTitle(c: SetTabTitleCall)
+    /** shows Child modally over Parent as a native sheet, resting at Detents (fractions in (0, 1], opening at Detents[0]) */
+    fun presentSheet(c: PresentSheetCall)
+    /** takes a window presented as a native sheet away; SheetDismissed answers */
+    fun dismissSheet(c: DismissSheetCall)
+    /** moves a presented sheet to Detents[Index] */
+    fun setSheetDetent(c: SetSheetDetentCall)
+    /** updates the host navigation bar's scroll offset for large title collapse */
+    fun setTitleScroll(c: SetTitleScrollCall)
 }
 
 /** Runs a call on h and encodes its reply, null for a call not waited for. */
@@ -1532,6 +1596,10 @@ fun dispatchCall(h: HostCalls, buf: ByteArray): ByteArray? {
         87 -> { h.registerFont(RegisterFontCall(r)).encode(w); return w.toByteArray() }
         88 -> h.setFrameRate(SetFrameRateCall(r))
         89 -> h.setTabTitle(SetTabTitleCall(r))
+        90 -> h.presentSheet(PresentSheetCall(r))
+        91 -> h.dismissSheet(DismissSheetCall(r))
+        92 -> h.setSheetDetent(SetSheetDetentCall(r))
+        93 -> h.setTitleScroll(SetTitleScrollCall(r))
     }
     return null
 }
@@ -2046,6 +2114,31 @@ object Event {
         w.string(action)
         return w.toByteArray()
     }
+    /** the sheet left the screen: dragged away, tapped outside, back, or DismissSheet */
+    @JvmStatic fun sheetDismissed(id: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(63)
+        w.int(id)
+        return w.toByteArray()
+    }
+    /** the user moved a sheet to Detents[Index] */
+    @JvmStatic fun sheetDetent(id: Long, index: Long): ByteArray {
+        val w = WireWriter()
+        w.uvarint(64)
+        w.int(id)
+        w.int(index)
+        return w.toByteArray()
+    }
+    /** whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up) */
+    @JvmStatic fun scrollsAt(id: Long, x: Double, y: Double, dy: Double): ByteArray {
+        val w = WireWriter()
+        w.uvarint(65)
+        w.int(id)
+        w.float(x)
+        w.float(y)
+        w.float(dy)
+        return w.toByteArray()
+    }
 }
 
 class BackgroundReply() {
@@ -2214,5 +2307,13 @@ class AccessibilityActionReply(
 ) {
     constructor(r: WireReader) : this() {
         handled = r.bool()
+    }
+}
+
+class ScrollsAtReply(
+    @JvmField var taken: Boolean = false,
+) {
+    constructor(r: WireReader) : this() {
+        taken = r.bool()
     }
 }

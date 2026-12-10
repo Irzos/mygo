@@ -69,12 +69,13 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 				cr.number, cr.plain = ui.NewSignal(0), ui.NewSignal("")
 			}
 			cr.number.Set(cells.n)
-			st.syncPara(cr, cell, s)
+			built := st.syncPara(cr, cell, s)
 			cb := d.Block(cell)
 			cw, ok := ts.cells[cr]
-			if !ok || cw.rev != cb.Revision() || cw.end != cb.End || cb.Healed() {
-				l := st.c.ShapeText(parser.PlainText(d.Inlines(cell)), style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontWeight(s.weight)), 0)
-				cw = cellWidth{cb.Revision(), cb.End, l.Width}
+			if !ok || built && (cw.rev != cb.Revision() || cw.end != cb.End || cb.Healed() || !cr.para.fading) {
+				// As wide as what the cell shows: its spans, code in its
+				// own font, and its objects.
+				cw = cellWidth{cb.Revision(), cb.End, st.measure(&cr.para, s)}
 				ts.cells[cr] = cw
 			}
 			k := cells.n
@@ -93,6 +94,23 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 	if !slices.Equal(widths, ts.widths.Peek()) {
 		ts.widths.Set(slices.Clone(widths))
 	}
+}
+
+// measure returns the width of paragraph p in base style s, on one line.
+func (st *viewState) measure(p *para, s spanStyle) float32 {
+	th := &st.th
+	spans := p.spans
+	if len(p.objects) > 0 {
+		// An object is as wide as it draws.
+		spans = slices.Clone(spans)
+		for _, pc := range p.pieces {
+			if pc.obj > 0 {
+				spans[pc.end-1].ObjectWidth = p.objects[pc.obj-1].w
+			}
+		}
+	}
+	l := st.c.ShapeRichText(spans, style.Of(style.Font(th.Font), style.FontSize(th.FontSize), style.FontWeight(s.weight)), 0)
+	return l.Width
 }
 
 // table makes a table: rows of cells as wide as their columns, scrolling

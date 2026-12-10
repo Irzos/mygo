@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +20,8 @@ var (
 	framesMP4 []byte
 	//go:embed testdata/frames-rotated.mov
 	framesRotatedMOV []byte
+	//go:embed testdata/longer-sound.mp4
+	longerSoundMP4 []byte
 )
 
 // luma is the mean luma of a picture's middle row.
@@ -91,6 +95,63 @@ func TestReaderFrames(t *testing.T) {
 	again, _, err := r.Frame(5*time.Second + time.Millisecond)
 	if err != nil || again != img {
 		t.Errorf("asked again: %p, %v; want the same picture %p", again, err, img)
+	}
+}
+
+// Keyframes gives the keyframes' pictures, in order, scaled as Frame's
+// are: frames.mp4's 0, 15, 30 and 45 where the system decodes keyframes
+// alone, else Frame's every KeyframeSpacing. It stops as fn says, and
+// Frame goes on after it.
+func TestReaderKeyframes(t *testing.T) {
+	r := openReader(t, "frames.mp4", framesMP4, ReaderOptions{MaxWidth: 32})
+	var frames []int
+	var times []time.Duration
+	err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+		if img.Width != 32 || img.Height != 24 {
+			t.Errorf("a keyframe of %d×%d, want 32×24", img.Width, img.Height)
+		}
+		frames = append(frames, frameOf(img))
+		times = append(times, at)
+		return true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{0}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "ios" {
+		want = []int{0, 15, 30, 45}
+	}
+	if !slices.Equal(frames, want) {
+		t.Errorf("keyframes %v, want %v", frames, want)
+	}
+	for i, at := range times {
+		if d := at - time.Duration(frames[i])*time.Second/30; d < -time.Millisecond || d > time.Millisecond {
+			t.Errorf("frame %d at %v", frames[i], at)
+		}
+	}
+	n := 0
+	r.Keyframes(func(*ui.YUVImage, time.Duration) bool { n++; return false })
+	if n != 1 {
+		t.Errorf("fn said stop, and was called %d times", n)
+	}
+	if img, _, err := r.Frame(time.Second + time.Millisecond); err != nil || frameOf(img) != 30 {
+		t.Errorf("Frame after Keyframes: %v", err)
+	}
+}
+
+// A file whose sound lasts longer than its video gives the video's last
+// picture for times past it, as for times past its end.
+func TestReaderPastTheTrack(t *testing.T) {
+	r := openReader(t, "longer-sound.mp4", longerSoundMP4, ReaderOptions{})
+	for _, at := range []time.Duration{900 * time.Millisecond, 1200 * time.Millisecond, r.Duration() - time.Millisecond, 5 * time.Second} {
+		img, start, err := r.Frame(at)
+		if err != nil {
+			t.Errorf("at %v: %v", at, err)
+			continue
+		}
+		if img == nil || start > time.Second {
+			t.Errorf("at %v: a picture starting at %v", at, start)
+		}
 	}
 }
 

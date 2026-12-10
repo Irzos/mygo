@@ -161,8 +161,9 @@ scrolls enclosing scroll containers just enough to reveal the element.
   its text, the completions of an editor. Only the primary button moves
   the focus; a press of another leaves it.
 - `c.FocusTakesText()` reports whether the focused element takes typed
-  text (a text field, an editor not read only), the guard of single-key
-  shortcuts.
+  text (a text field, an editor not read only). Shortcuts already leave
+  it the keys that type; it guards an `OnKey` taking letters, as a list's
+  type-ahead around a filter field.
 
 ```go
 var search ui.Element
@@ -216,6 +217,11 @@ ui.Shortcut(ui.Cmd, ui.KeyS, save)
   browser keys (handled automatically by [`ui.Router`](navigation.md)).
 - Focus comes first: if the focused element or an ancestor handles the key
   in `OnKey`, the shortcut does not run.
+- A field taking text takes the keys that type: `ui.Shortcut(0, ui.KeyJ, …)`
+  and `ui.Shortcut(ui.Shift, ui.KeyJ, …)` step aside while one has the
+  focus, as `Element.OnShortcut` of its ancestors does, so J types there.
+  Shortcuts with Cmd or Ctrl still run, and Alt ones too but on macOS and
+  in browsers on a Mac, where Option types.
 - Modal overlays (`ui.Dialog`, `ui.AlertDialog`) hold shortcuts registered
   outside them while open.
 - `ui.ShortcutText(mods, key)` formats a shortcut as the platform's menus

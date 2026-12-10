@@ -129,6 +129,14 @@ type Params struct {
 	// NoBreakWords only breaks lines between words, letting a long word
 	// overflow the width instead of breaking it.
 	NoBreakWords bool
+	// BreakAll breaks lines between any two graphemes, within words too,
+	// as CSS's word-break: break-all does: each line takes as much of the
+	// text as fits Width, but for the whitespace ending it, which hangs.
+	// A grapheme, as a letter with its marks or an emoji, stays whole, and
+	// split ligatures are reshaped. It wins over NoBreakWords and over the
+	// language's own breaks (Korean's). It takes effect once
+	// System.UseBreakAll was called.
+	BreakAll bool
 	// Indent moves the first line of the text this many DIPs from the
 	// start of its paragraph's direction, the left or the right, and
 	// wraps it that much narrower, as CSS's text-indent; 0 or less is
@@ -605,6 +613,9 @@ type System struct {
 	// UseTruncateStart was called, so that apps that only cut text at its
 	// end do not link it.
 	inside func(s *System, text []rune, spans []Span, start int, p Params, width float32, rtl bool) (shapedLine, bool)
+	// breakAll is breakAllLines once UseBreakAll was called, so that apps
+	// that never break lines between any graphemes do not link it.
+	breakAll func(s *System, text []rune, style Style, spans []Span, width, indent float32, rtl bool, hy *hyphens) []shapedLine
 }
 
 type markKey struct {
@@ -644,9 +655,9 @@ func hashParams(p *Params) uint64 {
 	h = (h ^ (uint64(math.Float32bits(p.Style.Size+0)) | uint64(math.Float32bits(p.Width+0))<<32)) * prime
 	h = (h ^ (uint64(p.Style.Weight) ^ uint64(p.MaxLines)<<16 ^ uint64(p.Align)<<32)) * prime
 	var flags uint64
-	for i, b := range [10]bool{
+	for i, b := range [11]bool{
 		p.Style.Italic, p.NoWrap, p.RTL, p.KeepSpaces, p.NoBreakWords,
-		p.Justify, p.Balance, p.Pretty, p.TruncateMiddle, p.TruncateStart,
+		p.Justify, p.Balance, p.Pretty, p.TruncateMiddle, p.TruncateStart, p.BreakAll,
 	} {
 		if b {
 			flags |= 1 << i
@@ -1041,6 +1052,15 @@ func (s *System) UsePretty() {
 	s.pretty = (*System).prettyLines
 }
 
+// UseBreakAll lets layouts break lines between any two graphemes
+// (Params.BreakAll), which package ui calls as an element or a
+// TextShape asks for it.
+func (s *System) UseBreakAll() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.breakAll = (*System).breakAllLines
+}
+
 // UseTabSize lets layouts set their tab stops (Style.TabSize), which
 // package ui calls as an element sets a tab size.
 func (s *System) UseTabSize() {
@@ -1247,7 +1267,7 @@ type heightMeasurer interface {
 // whole-line shaping without allocating lines or glyph slices. Returns (0, false)
 // when full LayoutFrom is needed.
 func (s *System) MeasureHeight(l *Layout, p Params) (float32, bool) {
-	if l == nil || p.Width <= 0 || p.NoWrap || p.MaxLines > 0 || p.Balance || p.Pretty || p.Indent > 0 || p.Spans != "" || p.After != "" {
+	if l == nil || p.Width <= 0 || p.NoWrap || p.MaxLines > 0 || p.Balance || p.Pretty || p.BreakAll || p.Indent > 0 || p.Spans != "" || p.After != "" {
 		return 0, false
 	}
 	s.mu.Lock()
@@ -1345,7 +1365,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 	var c *cached
 	if l != nil {
 		c = &cached{layout: *l, bytes: int32(unsafe.Sizeof(cached{}))}
-		c.layout.Params.Width, c.layout.Params.Justify, c.layout.Params.Balance, c.layout.Params.Pretty = p.Width, p.Justify, p.Balance, p.Pretty
+		c.layout.Params.Width, c.layout.Params.Justify, c.layout.Params.Balance, c.layout.Params.Pretty, c.layout.Params.BreakAll = p.Width, p.Justify, p.Balance, p.Pretty, p.BreakAll
 		c.bytes += int32(realign(&c.layout, l))
 	} else {
 		// A short label may be a slice of a large document. Cache owned
@@ -1484,7 +1504,7 @@ func cloneParams(prev *Layout, p *Params) {
 
 // unwrappedParams returns p without a width.
 func unwrappedParams(p Params) Params {
-	p.Width, p.Justify, p.Balance, p.Pretty = 0, false, false, false
+	p.Width, p.Justify, p.Balance, p.Pretty, p.BreakAll = 0, false, false, false, false
 	return p
 }
 
@@ -1870,7 +1890,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 		if slices.Contains(full, softHyphen) {
 			fhy = &hyphens{e: s.engine(), style: p.Style, spans: fullSpans}
 		}
-		lines := s.breakLines(full, p.Style, fullSpans, width, indent, rtl, p.NoBreakWords, fhy)
+		lines := s.breakLines(full, p.Style, fullSpans, width, indent, rtl, p.NoBreakWords, p.BreakAll, fhy)
 		k := 0
 		for k < len(lines) && lines[k].start < len(text) {
 			k++
@@ -1880,7 +1900,7 @@ func (s *System) paragraph(out []Line, p Params, spans []Span, runes []rune, sta
 		}
 	}
 	if len(text) > 0 && !wrapped {
-		shaped = s.breakLines(text, p.Style, spans, width, indent, rtl, p.NoBreakWords, hy)
+		shaped = s.breakLines(text, p.Style, spans, width, indent, rtl, p.NoBreakWords, p.BreakAll, hy)
 		if p.Balance && width > 0 && len(shaped) > 1 && !(maxLines > 0 && len(shaped) > maxLines) {
 			shaped = s.balance(text, p, spans, width, indent, rtl, hy, shaped)
 		} else if p.Pretty && s.pretty != nil && width > 0 && len(shaped) > 1 && !(maxLines > 0 && len(shaped) > maxLines) {
@@ -1998,7 +2018,7 @@ func (s *System) balance(text []rune, p Params, spans []Span, width, indent floa
 	lo, hi := min(total/float32(n)/2, width), width
 	for hi-lo > balanceStep {
 		mid := (lo + hi) / 2
-		lines := s.breakLines(text, p.Style, spans, mid, indent, rtl, p.NoBreakWords, hy)
+		lines := s.breakLines(text, p.Style, spans, mid, indent, rtl, p.NoBreakWords, p.BreakAll, hy)
 		if len(lines) <= n {
 			hi, shaped = mid, lines
 		} else {
@@ -2033,7 +2053,7 @@ func (s *System) prettyLines(text []rune, p Params, spans []Span, width, indent 
 	lo, hi := float32(1), width
 	for hi-lo > balanceStep {
 		mid := (lo + hi) / 2
-		lines := s.breakLines(rest, p.Style, restSpans, mid, indent, rtl, p.NoBreakWords, restHy)
+		lines := s.breakLines(rest, p.Style, restSpans, mid, indent, rtl, p.NoBreakWords, p.BreakAll, restHy)
 		if len(lines) == 0 {
 			break
 		}

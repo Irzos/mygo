@@ -336,9 +336,14 @@ func (fn *fnc) constructMatrix(t shaderir.Type, args []shaderir.Expr) value {
 }
 
 // texelAt compiles the texel of an image at a position, in its pixels from
-// its top left corner, transparent outside the image, as package interp
-// reads it: the position is floored, and the read clamped within the
-// image, which Vulkan reads beyond as it pleases.
+// its top left corner: the position is floored, and the read clamped
+// within the image, which Vulkan reads beyond as it pleases. As the other
+// backends' texelFetch, Load and sample, it does not make what is outside
+// the image transparent: its only caller, package shader's bridge, keeps
+// the position inside (imageNSample) or masks what is outside (imageNAt).
+// Testing the bounds again here kept a predicate live per read, which
+// made shaders reading many texels spill and run several times as slow on
+// some GPUs (#2955).
 func (fn *fnc) texelAt(args []shaderir.Expr) value {
 	c := fn.c
 	if args[0].Type != shaderir.TextureVariable {
@@ -346,18 +351,13 @@ func (fn *fnc) texelAt(args []shaderir.Expr) value {
 	}
 	c.imageQuery = true
 	v2f, v2i, v4 := c.vecType(shaderir.Float, 2), c.vecType(shaderir.Int, 2), c.vecType(shaderir.Float, 4)
-	b2 := c.vecType(shaderir.Bool, 2)
 	si := fn.val(opLoad, c.sampledImageType(), c.sampler(args[0].Index))
 	img := fn.val(opImage, c.imageType(), si)
 	size := fn.val(opImageQuerySizeLod, v2i, img, c.constInt(0))
 	pos := fn.exprAs(&args[1], shaderir.Float)
 	fp := fn.ext(v2f, glslFloor, pos.id)
-	ge := fn.val(opFOrdGreaterEqual, b2, fp, c.null(v2f))
-	lt := fn.val(opFOrdLessThan, b2, fp, fn.val(opConvertSToF, v2f, size))
-	in := fn.val(opAll, c.boolType(), fn.val(opLogicalAnd, b2, ge, lt))
 	hi := fn.val(opISub, v2i, size, c.splatConst(c.constInt(1), shaderir.Int, 2))
 	at := fn.ext(v2i, glslSMax, fn.ext(v2i, glslSMin, fn.val(opConvertFToS, v2i, fp), hi), c.null(v2i))
 	texel := fn.val(opImageFetch, v4, img, at, imageOperandLod, c.constInt(0))
-	t := shaderir.Type{Main: shaderir.Vec4}
-	return value{fn.val(opSelect, v4, fn.splatBool(in, 4), texel, c.null(v4)), t}
+	return value{texel, shaderir.Type{Main: shaderir.Vec4}}
 }

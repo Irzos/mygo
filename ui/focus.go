@@ -210,7 +210,9 @@ func (el Element) FocusBind[T comparable](sig *Signal[T], value T) Element {
 	e.n(id).flags |= flagFocusable
 	b := focusBindingOf(e, sig)
 	for _, m := range b.members {
-		if m.value == value && m.el.node() != 0 {
+		// One a Dynamic making its elements anew replaces is still bound
+		// until the run went through: this element takes its place.
+		if m.value == value && m.el.node() != 0 && !e.replaced(m.el.node()) {
 			panic("ui: FocusBind value bound twice to one signal")
 		}
 	}
@@ -342,7 +344,7 @@ func (b *focusBinding[T]) request() {
 	e := b.e
 	want := b.sig.Peek()
 	for _, m := range b.members {
-		if m.value != want {
+		if m.value != want || e.replaced(m.el.node()) {
 			continue
 		}
 		id := m.el.node()
@@ -524,15 +526,14 @@ func (e *engine) leadsTo(id, target nodeID) bool {
 
 // FocusTakesText reports whether the element with the keyboard focus
 // takes text, typed or composed: a text input or a text area, or an
-// editor of rich text or code, that is not read only. It is the web's
-// guard of single-key shortcuts (isContentEditable, an input or a
-// textarea): a command palette's letter steps aside while a field takes
-// it as text.
+// editor of rich text or code, that is not read only. Shortcuts and
+// OnShortcut of keys that type step aside while it is true; it is the
+// guard of other handlers of such keys, as the web's (isContentEditable,
+// an input or a textarea): a list's OnKey picking the row a letter
+// starts leaves the letter to the filter field inside it.
 //
-//	ui.Shortcut(0, ui.KeyK, func() {
-//		if !ui.Current().FocusTakesText() {
-//			palette.Set(true)
-//		}
+//	list.OnKey(func(k ui.KeyEvent) bool {
+//		return !ui.Current().FocusTakesText() && typeAhead(k)
 //	})
 //
 // It is false while the window does not have the keyboard.

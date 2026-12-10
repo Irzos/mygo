@@ -118,6 +118,27 @@ within another, as one a `Code` hook makes of a block of Markdown, shares
 that view's, whose Copy as Markdown copies its text as the Markdown of its
 own source.
 
+A container that is no view copies the views sharing its selection as
+they copy their own (text with blocks apart, HTML and Markdown) when its
+`CopyData` is `markdown.CopyData`, and the app's own rows between them as
+their text, a block each. `markdown.CopyMarkdown` gives the Markdown of
+its selection, for its own Copy as Markdown:
+
+```go
+var msg ui.Element
+msg = ui.Column().Selectable().CopyData(markdown.CopyData).
+	ContextMenu(func(m *ui.Menu) {
+		m.EditItems()
+		m.Item("Copy as Markdown").OnClick(func() {
+			ui.Current().Clipboard().SetText(markdown.CopyMarkdown(msg.SelectedTexts()))
+		})
+	}).
+	Children(func() {
+		markdown.Stream(reply, done, &markdown.Options{ShareSelection: true})
+		toolCalls()
+	})
+```
+
 ## Links, mentions, and images
 
 By default, links to `http`, `https`, and `mailto` addresses open in the

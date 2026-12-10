@@ -73,6 +73,51 @@ func TestBudget(t *testing.T) {
 	}
 }
 
+// A terminal whose view left the window, as a tab switched away from,
+// asks for no frames as its program writes: its screen takes the output,
+// and its view shows it once it is back (#2800).
+func TestHiddenViewAsksNoFrames(t *testing.T) {
+	loadLib(t)
+	a, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := New(Options{Conn: newPipe()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	tab := ui.NewSignal(0)
+	tt := newTester(func() {
+		ui.Show(func() bool { return tab.Get() == 0 }, func() { show(a) }, func() { show(b) })
+	}, 400, 300)
+	a.Feed([]byte("first\r\n"))
+	tt.Frame()
+	hidden := a.v
+	tab.Set(1)
+	tt.Frame()
+	for i := range 50 {
+		a.Feed([]byte("line " + itoa(i) + "\r\n"))
+	}
+	// Its view posts a refresh to the window as it is invalidated, which
+	// wakes the window for a frame.
+	if hidden.queued.Load() {
+		t.Error("the view that left the window asked for a frame as its terminal took output")
+	}
+	tt.Frame()
+	last := "line " + itoa(49)
+	if !strings.Contains(a.Text(), last) {
+		t.Errorf("the terminal not shown did not take its output: %q", a.Text())
+	}
+	built := a.v.built
+	tab.Set(0)
+	tt.Frame()
+	if a.v.built == built {
+		t.Error("the terminal shown again made no rows from its screen")
+	}
+}
+
 // OnHoverLink follows the link Command is held over, and its end.
 func TestOnHoverLink(t *testing.T) {
 	loadLib(t)

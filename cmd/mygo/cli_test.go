@@ -78,7 +78,7 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestInfoPlist(t *testing.T) {
-	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "12.0"}, URLSchemes: []string{"ab"}}
+	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "13.0"}, URLSchemes: []string{"ab"}}
 	plist := string(infoPlist(c, "A & B", "icon.icns", ""))
 	for _, want := range []string{
 		"<string>A &amp; B</string>",
@@ -652,7 +652,7 @@ func TestDesktopEntryStartupWMClass(t *testing.T) {
 
 func TestInfoPlistExtraKeys(t *testing.T) {
 	c := &Config{Name: "Cam", Identifier: "com.example.cam", Version: "1.0.0", MacOS: MacOS{
-		MinimumSystemVersion: "12.0",
+		MinimumSystemVersion: "13.0",
 		InfoPlist: map[string]any{
 			"NSCameraUsageDescription":             "Scan <documents> & more.",
 			"LSUIElement":                          true,

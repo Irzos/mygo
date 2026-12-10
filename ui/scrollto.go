@@ -259,3 +259,23 @@ func (e *engine) stopScroll(id nodeID) {
 
 // rectScene returns r as a scene's rectangle.
 func rectScene(r Rect) scene.Rect { return scene.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H} }
+
+// FollowEnd keeps the end of the element, a scroll container, in view as
+// what it holds grows or the container shrinks, while it shows its end,
+// as a chat or a log does: in the frame that grows it, with no frame
+// showing the content moved. It starts at its end; scrolling away from the
+// end stops following it, and scrolling back to it follows again. A List
+// does so with ListElement.FollowEnd.
+//
+//	ui.ScrollView().FollowEnd().Children(lines)
+func (el Element) FollowEnd() Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		x := e.x(id)
+		if !x.followEnd {
+			x.followEnd, x.endY = true, 0
+			e.mark(id, dirtyLayout|dirtyPaint)
+		}
+	}
+	return el
+}

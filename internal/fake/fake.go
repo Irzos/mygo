@@ -56,6 +56,7 @@ type Backend struct {
 	updates          []*platform.MenuItem
 	hotkeys          map[int]string
 	hotkeyNames      map[int]string
+	hotkeyIDs        map[int]string
 	clipboard        transfer.Data
 	clipboardRelease func()
 	// ClipboardConcealed is whether the last write marked its content
@@ -461,13 +462,17 @@ func (b *Backend) MonospacedTrayTitles() int {
 	return b.trayMonospaced
 }
 
-func (b *Backend) RegisterHotkey(id int, acc, description string) error {
+func (b *Backend) RegisterHotkey(id int, acc string, o platform.HotkeyOptions) error {
 	b.mu.Lock()
 	b.hotkeys[id] = acc
 	if b.hotkeyNames == nil {
 		b.hotkeyNames = map[int]string{}
 	}
-	b.hotkeyNames[id] = description
+	b.hotkeyNames[id] = o.Description
+	if b.hotkeyIDs == nil {
+		b.hotkeyIDs = map[int]string{}
+	}
+	b.hotkeyIDs[id] = o.Name
 	b.mu.Unlock()
 	return nil
 }
@@ -497,6 +502,15 @@ func (b *Backend) HotkeyDescription(acc string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.hotkeyNames[id]
+}
+
+// HotkeyID returns the id a global shortcut was given
+// (GlobalShortcutOptions.ID), "" for none.
+func (b *Backend) HotkeyID(acc string) string {
+	id := b.hotkey(acc)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.hotkeyIDs[id]
 }
 
 // BindHotkey simulates a desktop that binds global shortcuts for apps

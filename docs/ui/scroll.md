@@ -140,6 +140,21 @@ ui.Dynamic(func() {
 })
 ```
 
+## Following the end
+
+`Element.FollowEnd` keeps the end of a scroll container in view as what it
+holds grows or the container shrinks, while it shows its end, as a chat or
+a log does: in the frame that grows it, so no frame shows the content
+moved. It starts at its end; scrolling away from the end stops following
+it, and scrolling back to it follows again. A [List](list.md) does the same
+with `ListElement.FollowEnd`.
+
+```go
+ui.ScrollView().FollowEnd().Children(func() {
+	ui.For(lines.Get, key, line)
+})
+```
+
 ## Sticky elements
 
 An element with `s.Position(s.Sticky)` stays in the flow and is held inside

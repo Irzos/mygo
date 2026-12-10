@@ -104,9 +104,12 @@ var newGPU = newGPURenderer
 // prepareGPU, where the platform has it, reports whether what the GPU
 // renderers need, that is slow to make, is made: where it is not, it makes
 // it off the main thread, and ready, unless nil, runs once it is, or failed
-// to be, on any goroutine. Windows sets it: the first D3D11CreateDevice of
-// a process takes up to a second on some drivers (#2688).
-var prepareGPU func(ready func()) bool
+// to be, on any goroutine. It is called on the main thread, with the
+// surface the renderer would draw on. Windows sets it: the first
+// D3D11CreateDevice of a process takes up to a second on some drivers
+// (#2688). So does Linux, where the Vulkan instance is made on the main
+// thread, after GTK's own, and the device off it (#2965).
+var prepareGPU func(s platform.Surface, ready func()) bool
 
 // AttachContent connects the content to a window; package mygo calls it.
 func (v *Content) AttachContent(conn *surface.Conn) {
@@ -153,7 +156,7 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	h.direction()
 	go text.Shared().Preload()
 	if h.preparesGPU() {
-		prepareGPU(nil)
+		prepareGPU(conn.Surface, nil)
 	}
 	e.systemTheme()
 	h.size()
@@ -563,6 +566,9 @@ func (h *windowHost) present(s *scene.Scene) {
 	h.presents++
 	h.deferred = false
 	if h.render(s) {
+		if h.soft.Image.Pix != nil {
+			h.soft.Release()
+		}
 		if d, ok := h.gpu.(deferringRenderer); ok {
 			h.deferred = d.Deferred()
 		}
@@ -613,7 +619,7 @@ func (h *windowHost) waitGPU() bool {
 		return false
 	}
 	if n := h.conn.Surface.Native(); n == (platform.SurfaceNative{}) || n.Composed ||
-		prepareGPU(func() { h.conn.Post(h.gpuReady) }) {
+		prepareGPU(h.conn.Surface, func() { h.conn.Post(h.gpuReady) }) {
 		return false
 	}
 	h.gpuWaiting = true

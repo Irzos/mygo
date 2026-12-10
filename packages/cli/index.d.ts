@@ -224,7 +224,7 @@ export interface MacOSConfig {
    * icon drawn per size.
    */
   icon?: string;
-  /** The oldest macOS the app runs on (default: `12.0`). */
+  /** The oldest macOS the app runs on, 13.0 or later (default: `13.0`). */
   minimumSystemVersion?: string;
   /** The identity that signs the app and its disk image, e.g. `Developer ID Application: Jane Doe (TEAMID)` (default: `-`, ad hoc). */
   signingIdentity?: string;
@@ -254,6 +254,19 @@ export interface MacOSConfig {
   infoPlist?: Record<string, unknown>;
   /** The volume name of the disk image (default: the name). */
   dmgTitle?: string;
+  /**
+   * What `mygo build` packages the app in besides its bundle: `dmg`, a disk
+   * image to drag it from, and `pkg`, an installer package that installs it
+   * in /Applications, which the Mac App Store takes and device management
+   * services install (default: `["dmg"]`).
+   */
+  formats?: ("dmg" | "pkg")[];
+  /**
+   * Signs the installer package: `Developer ID Installer: …` outside the Mac
+   * App Store, `3rd Party Mac Developer Installer: …` for it (default:
+   * unsigned).
+   */
+  installerIdentity?: string;
   /** Notarizes the app and the disk image of production builds. */
   notarize?: NotarizeConfig;
   /**
@@ -333,14 +346,16 @@ export interface WindowsPackageIdentity {
 /** Linux packaging. */
 /** The iOS app. */
 export interface IOSConfig {
+  /** The iOS app's bundle identifier, in place of `identifier`, for an app whose bundle identifier was settled before: iOS builds and their development app use it (default: `identifier`). */
+  identifier?: string;
   /** The oldest iOS the app runs on (default: `17.0`). */
   minimumSystemVersion?: string;
   /** The ID of the Apple developer team that signs the app for devices. */
   team?: string;
   /** The provisioning profile to sign with: its name, UUID or the path of a `.mobileprovision` (default: the installed one that best fits). */
   provisioningProfile?: string;
-  /** What the build is for (default: `app-store`, TestFlight too). */
-  distribution?: "app-store" | "ad-hoc" | "development" | "enterprise";
+  /** What the build is for (default: `app-store`, TestFlight too); `unsigned`, an `.ipa` with no signature or profile, signed later. */
+  distribution?: "app-store" | "ad-hoc" | "development" | "enterprise" | "unsigned";
   /** `CFBundleVersion`, which must grow with every upload of a version (default: the version). */
   /** Lets WindowOptions.OwnScene open windows of the system's own on iPad. */
   multipleWindows?: boolean;
@@ -401,13 +416,22 @@ export interface AndroidConfig {
   /**
    * The hosts of the app's https deep links, verified by Android, which reach
    * `App.OnOpenURL`: each serves `/.well-known/assetlinks.json` naming the
-   * app. `*.example.com` takes its subdomains.
+   * app. `*.example.com` takes its subdomains; `example.com/s` only that
+   * path, leaving the host's other pages to the browser.
    */
   appLinks?: string[];
   /** The launcher icon of Android 8.0 and later, which the launcher masks and moves. Without it, launchers show `icon` as it is. */
   adaptiveIcon?: AndroidAdaptiveIcon;
   /** The color of the screen the system shows while the app starts, as `#102030` (default: the theme's). */
   splash?: string;
+  /** The color of that screen while the system is in dark mode (default: `splash`). */
+  splashDark?: string;
+  /**
+   * Shows the splash of Android 12 and later without the app's icon, its
+   * color alone, for an app whose first screen shows its own logo
+   * (default: `false`).
+   */
+  hideSplashIcon?: boolean;
   /**
    * Has the installer extract the app's native libraries to `nativeLibraryDir`,
    * the one place an app may exec its own files from: for an executable that
@@ -428,6 +452,14 @@ export interface AndroidConfig {
    * (default: `false`).
    */
   v1Signing?: boolean;
+  /**
+   * The fully qualified name of the launcher's entry, for an app moving to
+   * MyGo from one whose launcher activity had another, as
+   * `com.example.app.MainActivity`: launchers keep home-screen icons and
+   * pinned shortcuts by it. The entry is then an activity-alias of MyGo's
+   * activity under this name, the only one the launcher shows.
+   */
+  launcherAlias?: string;
 }
 
 /** An icon of two layers. */

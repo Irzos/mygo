@@ -268,6 +268,23 @@ the reader gives. Asking again for a time within the picture returned
 last returns that picture; any other is new, its planes the caller's.
 Use a reader from one goroutine at a time, off the main thread.
 
+Pictures across a whole file, as a filmstrip wants, come many times
+faster from `Keyframes`, which decodes the keyframes alone, in order,
+rather than each picture from the keyframe before it:
+
+```go
+err := r.Keyframes(func(img *ui.YUVImage, at time.Duration) bool {
+	thumbs = append(thumbs, img) // the keyframe showing from at
+	return true                  // false stops
+})
+```
+
+A 1080p AV1 video of 4½ minutes gives its 51 keyframes in about 0.3 s on
+an M-series Mac, where `Frame` every 3 s takes 6 s. On macOS and iOS the
+samples are read as stored and VideoToolbox decodes the keyframes; on
+Windows and Linux, `Keyframes` gives `Frame`'s pictures every
+`KeyframeSpacing` (2 s) instead.
+
 Readers decode with the system's framework, as players do, and read the
 formats its players play: AVFoundation's `AVAssetReader` on macOS and
 iOS, Media Foundation's Source Reader on Windows, and GStreamer on Linux

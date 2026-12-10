@@ -286,6 +286,31 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         return true
     }
 
+    /** Forwards a touch event from a ScrollToContainer child view into surface coordinates. */
+    fun forwardTouch(e: MotionEvent, from: View) {
+        val a = IntArray(2)
+        val b = IntArray(2)
+        from.getLocationInWindow(a)
+        surface.getLocationInWindow(b)
+        val copy = MotionEvent.obtain(e)
+        copy.offsetLocation((a[0] - b[0]).toFloat(), (a[1] - b[1]).toFloat())
+        surface.onTouchEvent(copy)
+        copy.recycle()
+    }
+
+    /** Forwards a pointer wheel scroll event from a ScrollToContainer child view. */
+    fun forwardScroll(e: MotionEvent, from: View): Boolean {
+        val a = IntArray(2)
+        val b = IntArray(2)
+        from.getLocationInWindow(a)
+        surface.getLocationInWindow(b)
+        val copy = MotionEvent.obtain(e)
+        copy.offsetLocation((a[0] - b[0]).toFloat(), (a[1] - b[1]).toFloat())
+        val handled = surface.onGenericMotionEvent(copy)
+        copy.recycle()
+        return handled
+    }
+
     fun requestFrame() {
         if (framePending) return
         framePending = true
@@ -456,6 +481,10 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun surfaceCreated(h: SurfaceHolder) {
+            // The view takes keys from the start: without the focus, a TV
+            // remote's first arrow only moves the focus to it. A web view
+            // in focus as the surface comes back keeps it.
+            if (rootView.findFocus() == null) requestFocus()
             native = MyGoNative.nativeWindow(h.surface)
             drawnOnSurface = false
             tellSurface(true)
@@ -986,6 +1015,8 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             KeyEvent.KEYCODE_MOVE_HOME to "Home", KeyEvent.KEYCODE_MOVE_END to "End", KeyEvent.KEYCODE_PAGE_UP to "PageUp",
             KeyEvent.KEYCODE_PAGE_DOWN to "PageDown", KeyEvent.KEYCODE_DPAD_LEFT to "ArrowLeft",
             KeyEvent.KEYCODE_DPAD_RIGHT to "ArrowRight", KeyEvent.KEYCODE_DPAD_UP to "ArrowUp", KeyEvent.KEYCODE_DPAD_DOWN to "ArrowDown",
+            // A TV remote's OK, which a gamepad's A falls back to.
+            KeyEvent.KEYCODE_DPAD_CENTER to "Enter",
         )
     }
 }

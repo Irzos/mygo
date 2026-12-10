@@ -277,7 +277,7 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 		fmt.Fprintf(&b, "    <uses-permission android:name=%q />\n", p)
 	}
 	theme := "Theme.MyGo"
-	if c.Android.Splash != "" {
+	if c.Android.Splash != "" || c.Android.HideSplashIcon {
 		theme = androidSplashTheme
 	}
 	b.WriteString(`    <application
@@ -292,11 +292,17 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
+`)
+	launcher := `            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-`)
+`
+	// With a launcherAlias the launcher's entry is the alias's alone: one icon.
+	alias := c.Android.LauncherAlias
+	if alias == "" {
+		b.WriteString(launcher)
+	}
 	for _, s := range c.URLSchemes {
 		fmt.Fprintf(&b, `            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -306,17 +312,31 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
             </intent-filter>
 `, s)
 	}
-	for _, h := range c.Android.AppLinks {
+	for _, l := range c.Android.AppLinks {
 		// One filter a host: Android verifies the hosts of a filter together.
+		// A path keeps the host's other pages in the browser.
+		h, path, ok := strings.Cut(l, "/")
+		data := fmt.Sprintf("android:host=%q", h)
+		if ok {
+			data += fmt.Sprintf(" android:path=%q", "/"+path)
+		}
 		fmt.Fprintf(&b, `            <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host=%q />
+                <data android:scheme="https" %s />
             </intent-filter>
-`, h)
+`, data)
 	}
 	b.WriteString("        </activity>\n")
+	if alias != "" {
+		fmt.Fprintf(&b, `        <activity-alias
+            android:name=%q
+            android:targetActivity="dev.mygo.MyGoActivity"
+            android:exported="true">
+%s        </activity-alias>
+`, alias, launcher)
+	}
 	for _, x := range plugins.manifestApplication() {
 		b.WriteString(x + "\n")
 	}
@@ -421,28 +441,44 @@ func flattenAdaptiveIcon(fg image.Image, background string) (image.Image, error)
 	return out, nil
 }
 
-// androidSplashTheme is the style the manifest names with android.splash:
-// the host's theme, which a resource of the same name could not replace in
-// its source set, with the splash screen's color.
+// androidSplashTheme is the style the manifest names with android.splash or
+// android.hideSplashIcon: the host's theme, which a resource of the same name
+// could not replace in its source set, with the splash screen's color and
+// icon.
 const androidSplashTheme = "Theme.MyGo.Splash"
 
 // writeAndroidSplash writes the style of the splash screen into res. Android
-// 12 and later take its color from windowSplashScreenBackground, and
+// 12 and later take its color from windowSplashScreenBackground and show
+// the app's icon on it unless windowSplashScreenAnimatedIcon hides it, and
 // earlier systems show the window's background while the app starts.
-func writeAndroidSplash(res, background string) error {
+// o.SplashDark, if any, is the color in dark mode.
+func writeAndroidSplash(res string, o Android) error {
 	style := func(items string) string {
 		return `<resources>
     <style name="` + androidSplashTheme + `" parent="Theme.MyGo">
-        <item name="android:windowBackground">@color/mygo_splash</item>
 ` + items + `    </style>
 </resources>
 `
 	}
-	return writeResFiles(res, map[string]string{
-		filepath.Join("values", "mygo_splash_color.xml"): fmt.Sprintf("<resources>\n    <color name=\"mygo_splash\">%s</color>\n</resources>\n", background),
-		filepath.Join("values", "mygo_splash.xml"):       style(""),
-		filepath.Join("values-v31", "mygo_splash.xml"):   style("        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"),
-	})
+	color := func(c string) string {
+		return fmt.Sprintf("<resources>\n    <color name=\"mygo_splash\">%s</color>\n</resources>\n", c)
+	}
+	files := map[string]string{}
+	var items, v31 string
+	if o.Splash != "" {
+		files[filepath.Join("values", "mygo_splash_color.xml")] = color(o.Splash)
+		if o.SplashDark != "" {
+			files[filepath.Join("values-night", "mygo_splash_color.xml")] = color(o.SplashDark)
+		}
+		items = "        <item name=\"android:windowBackground\">@color/mygo_splash</item>\n"
+		v31 = "        <item name=\"android:windowSplashScreenBackground\">@color/mygo_splash</item>\n"
+	}
+	if o.HideSplashIcon {
+		v31 += "        <item name=\"android:windowSplashScreenAnimatedIcon\">@android:color/transparent</item>\n"
+	}
+	files[filepath.Join("values", "mygo_splash.xml")] = style(items)
+	files[filepath.Join("values-v31", "mygo_splash.xml")] = style(items + v31)
+	return writeResFiles(res, files)
 }
 
 func writeResFiles(res string, files map[string]string) error {
@@ -496,8 +532,8 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	if err != nil {
 		return err
 	}
-	if dc.Android.Splash != "" {
-		if err := writeAndroidSplash(res, dc.Android.Splash); err != nil {
+	if dc.Android.Splash != "" || dc.Android.HideSplashIcon {
+		if err := writeAndroidSplash(res, dc.Android); err != nil {
 			return err
 		}
 	}
@@ -528,8 +564,12 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	if err != nil {
 		return err
 	}
+	nativeModules, err := androidModules(mods, dir)
+	if err != nil {
+		return err
+	}
 	props := map[string]string{
-		"mygoNativeModules":      androidModules(mods),
+		"mygoNativeModules":      nativeModules,
 		"mygoNdk":                t.ndk,
 		"mygoAbis":               strings.Join(abisIn(jniLibs), ","),
 		"mygoApplicationId":      dc.Identifier,

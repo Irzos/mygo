@@ -32,7 +32,8 @@ mygo.json, then compiles the app with the frontendDist files embedded, served
 at mygo://localhost/. macOS gets a signed .app bundle and a
 "<slug>-<version>-<arch>.dmg" disk image (slug in mygo.json, by default
 the name in lower case), without the arch for darwin/universal, whose
-window invites dragging the app to Applications; other platforms get an
+window invites dragging the app to Applications, and with "pkg" in
+macos.formats an installer package of it; other platforms get an
 executable. Linux also gets the app as
 <slug>-<version>-linux-<arch>.tar.gz with install.sh, which installs it
 for the user in ~/.local, where it can update itself, and the packages of
@@ -158,6 +159,11 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 	}
 	if opts.overlay, err = frontendFiles(c, opts.pkg, work); err != nil {
 		return err
+	}
+	if !opts.debug {
+		if err := catalogOverlay(c, work, opts.overlay); err != nil {
+			return err
+		}
 	}
 
 	var built []string
@@ -363,7 +369,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 		}
 		artifacts = append(artifacts, app)
 		switch {
-		case opts.skipDMG:
+		case opts.skipDMG || !c.MacOS.builds("dmg"):
 		case runtime.GOOS != "darwin":
 			warnf("Skipping the disk image: it needs macOS")
 		default:
@@ -372,6 +378,17 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 				return nil, err
 			}
 			artifacts = append(artifacts, dmg)
+		}
+		switch {
+		case !c.MacOS.builds("pkg"):
+		case runtime.GOOS != "darwin":
+			warnf("Skipping the installer package: it needs macOS")
+		default:
+			pkg, err := buildPkg(c, app, stage, goarch, opts)
+			if err != nil {
+				return nil, err
+			}
+			artifacts = append(artifacts, pkg)
 		}
 	case "windows":
 		exe := filepath.Join(stage, name+".exe")

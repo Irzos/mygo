@@ -77,6 +77,13 @@ the nearest element that sets one gives it, `false` and `0` too:
   `SingleLine` cuts in
   place of `…`. Like `MaxLines` and `SingleLine`, they apply to the
   element's own text.
+- `s.BreakAll` breaks lines between any two graphemes, within words too,
+  as CSS's `word-break: break-all` and the systems' character wrapping:
+  a log line, a path or JSON fills each line rather than moving a long
+  word to the next. A letter with its marks or an emoji stays whole, the
+  spaces ending a line hang, and selecting or copying gives the text as
+  it is. `NoWrap` wins over it. The text inside the element takes it, as
+  a log view sets it once on its list.
 - `s.SelectionColor`: the highlight of selected text in place of the
   theme's `Selection`, as text on a colored bubble needs one that shows
   on it; `s.CaretColor`: the color of a text input's caret.

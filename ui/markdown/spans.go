@@ -249,10 +249,13 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 	th := sb.th
 	weight, size, font := s.weight, s.size, s.font
 	var bg, color style.Color
+	var radius float32
 	if s.code {
 		font = th.CodeFont
 		size = sb.size(s) * th.InlineCodeSize
 		bg = th.CodeBackground
+		// A rounded ground that hugs the code's glyphs.
+		radius = max(3, size/4)
 		if !s.inLink {
 			color = th.Code
 		}
@@ -289,7 +292,8 @@ func (sb *spanBuilder) addSpan(text string, src, end int, exact bool, s spanStyl
 	st := style.Of(opt(weight != 0, style.FontWeight(weight)), opt(s.italic, style.Italic(true)),
 		opt(s.strike, style.Strikethrough(true)), opt(s.underline, style.Underline(true)),
 		opt(size != 0, style.FontSize(size)), opt(font != "", style.Font(font)),
-		opt(bg.IsSet(), style.Background(bg)), opt(color.IsSet(), style.TextColor(color)))
+		opt(bg.IsSet(), style.Background(bg)), opt(bg.IsSet() && radius > 0, style.Radius(radius)),
+		opt(color.IsSet(), style.TextColor(color)))
 	p := sb.p
 	link := 0
 	if sb.note != "" {

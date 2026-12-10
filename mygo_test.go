@@ -2552,17 +2552,17 @@ func stuckQuit() {
 }
 
 func beforeRun() {
-	// The language, asked off the main thread before Run, as an app's
-	// tests do: no loop runs to work it out on, which it must not wait for.
+	// The language, the user's languages and formats, asked off the main
+	// thread before Run, as an app's tests do: no loop runs to work them
+	// out on, which they must not wait for (TestBeforeRun's guard turns a
+	// hang into a failure).
 	fb.ClaimMainThread()
 	asked := make(chan string, 1)
-	go func() { asked <- App.Locale() }()
-	select {
-	case l := <-asked:
-		fmt.Println("locale off the main thread:", l)
-	case <-time.After(5 * time.Second):
-		fmt.Println("locale off the main thread: hangs")
-	}
+	go func() {
+		asked <- fmt.Sprintf("locale off the main thread: %s\npreferred off the main thread: %v\nregion off the main thread: %+v\n",
+			App.Locale(), App.PreferredLanguages(), App.Region())
+	}()
+	fmt.Print(<-asked)
 	// An event for a frontend, as an app of one declares, so that generate
 	// mode has a client to write.
 	NewEvent[int]("test:before-run")
@@ -2611,7 +2611,11 @@ func TestBeforeRun(t *testing.T) {
 		return string(out)
 	}
 	out := run()
-	wants := []string{"locale off the main thread: en\n", "dark: true\n", "gtk css: true\n", "dock menu: true\n"}
+	wants := []string{
+		"locale off the main thread: en\n",
+		"preferred off the main thread: [en-US]\n",
+		"region off the main thread: {Locale:en-US FirstWeekday:Sunday HourCycle:12}\n",
+		"dark: true\n", "gtk css: true\n", "dock menu: true\n"}
 	for _, c := range needsAppCalls {
 		wants = append(wants, c.name+": mygo: "+c.name+" called before ")
 	}
@@ -2648,6 +2652,34 @@ func TestGlobalShortcut(t *testing.T) {
 	GlobalShortcut.Unregister("CmdOrCtrl+Shift+K")
 	if GlobalShortcut.IsRegistered("CmdOrCtrl+Shift+K") {
 		t.Error("Unregister")
+	}
+}
+
+// A shortcut's ID is what the desktop keeps it by, the accelerator
+// without one; two shortcuts cannot share one (#3158).
+func TestGlobalShortcutID(t *testing.T) {
+	defer GlobalShortcut.UnregisterAll()
+	opts := GlobalShortcutOptions{ID: "toggle-window", Description: "Show or hide the window"}
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+J", opts, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if err := GlobalShortcut.Register("CmdOrCtrl+Alt+K", func() {}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+J"); id != "toggle-window" {
+			t.Errorf("the desktop heard the ID %q", id)
+		}
+		if id := fb.HotkeyID("CmdOrCtrl+Alt+K"); id != "" {
+			t.Errorf("a shortcut without an ID got %q", id)
+		}
+	})
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err == nil {
+		t.Error("a second shortcut took the same ID")
+	}
+	GlobalShortcut.Unregister("CmdOrCtrl+Alt+J")
+	if err := GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+L", opts, func() {}); err != nil {
+		t.Errorf("the ID of a shortcut that went: %v", err)
 	}
 }
 

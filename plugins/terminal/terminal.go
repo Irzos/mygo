@@ -136,6 +136,9 @@ type Options struct {
 	// NoBlink keeps it from blinking unless a program asks it to.
 	Cursor  CursorStyle
 	NoBlink bool
+	// CursorPainter, when set, paints the cursor in place of the view's
+	// own, as an animated one does (SetCursorPainter changes it).
+	CursorPainter CursorPainter
 	// Scrollback is about how many bytes of output the terminal keeps above
 	// the screen: 10 MB when zero, none when negative.
 	Scrollback int
@@ -526,6 +529,9 @@ type Terminal struct {
 	// quoting is how dropped files' paths are quoted, for the program's
 	// shell.
 	quoting quoting
+
+	// painterGen counts the changes of Options.CursorPainter (t.mu).
+	painterGen int
 
 	// mu guards the emulator, which the reader changes and frames read.
 	mu      sync.Mutex

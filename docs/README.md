@@ -208,7 +208,7 @@ Apps run on:
 
 | Platform | Windows with web pages need | Windows of native UI need |
 |---|---|---|
-| macOS 12 or later | nothing: WKWebView is part of macOS | nothing: they draw with Metal |
+| macOS 13 or later | nothing: WKWebView is part of macOS | nothing: they draw with Metal |
 | Linux (x64, arm64) | GTK 4.14 or later and WebKitGTK 6.0: `libwebkitgtk-6.0-4` on Debian and Ubuntu, `webkitgtk6.0` on Fedora, `webkitgtk-6.0` on Arch Linux | GTK 4.14 or later alone: they draw with Vulkan, or on the CPU without a Vulkan driver |
 | Windows 10 and 11 (x64, arm64) | the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), which Windows 11 includes | nothing: they draw with Direct3D 11 |
 

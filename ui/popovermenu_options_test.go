@@ -343,3 +343,159 @@ func TestPopoverMenuButtonItem(t *testing.T) {
 		t.Errorf("the submenu's row is %v high, not styled by Item (%v)", sub.H, plain.H)
 	}
 }
+
+// menuBounds returns the bounds of the elements of role r in the drawn
+// menus, in order.
+func menuBounds(tt *Tester, r AccessRole, name string) []Rect {
+	var rs []Rect
+	for _, a := range tt.AccessAll() {
+		if a.Role == r && (name == "" || a.Name == name) {
+			rs = append(rs, a.Bounds)
+		}
+	}
+	return rs
+}
+
+// TestContextMenuItemStyle: a context menu drawn in the window styles its
+// rows with Menu.ItemStyle, as PopoverMenuOptions.Item did before 1.0,
+// and its submenus made after take it.
+func TestContextMenuItemStyle(t *testing.T) {
+	styled := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(100)).Label("Area").PopoverMenu(func(m *Menu) {
+			if styled.Peek() {
+				m.ItemStyle(style.Padding(1, 8)).ItemStyle(style.MinHeight(0))
+			}
+			m.Item("Open")
+			m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
+		})
+	}, 400, 400)
+	row := func(label string) Rect {
+		a, ok := tt.AccessByRole(RoleMenuItem, label)
+		if !ok {
+			t.Fatalf("no item %q: %q", label, tt.Texts())
+		}
+		return a.Bounds
+	}
+	tt.RightClick("Area")
+	plain := row("Open")
+	tt.Key(0, KeyEscape)
+
+	styled.Set(true)
+	tt.RightClick("Area")
+	// Both calls layer: under the theme's MinHeight, or with its
+	// padding, the row would be 24 or more.
+	slim := row("Open")
+	if slim.H >= plain.H {
+		t.Errorf("row %v high with ItemStyle, %v with the theme's", slim.H, plain.H)
+	}
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyRight)
+	if sub := row("Elsewhere"); sub.H != slim.H {
+		t.Errorf("the submenu's row is %v high, not styled by ItemStyle (%v)", sub.H, slim.H)
+	}
+}
+
+// TestPopoverMenuButtonItemUnderMenu: a menu button's Item styles its
+// rows under the menu's own ItemStyle, as Panel does under Style.
+func TestPopoverMenuButtonItemUnderMenu(t *testing.T) {
+	o := PopoverMenuButtonOptions{Item: style.Of(style.Padding(1, 8), style.MinHeight(0))}
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(8), style.Align(style.Start)).Children(func() {
+			PopoverMenuButton("Options", func(m *Menu) { m.Item("Open") }, o)
+			PopoverMenuButton("Both", func(m *Menu) {
+				m.ItemStyle(style.Padding(3, 8))
+				m.Item("Open")
+			}, o)
+		})
+	}, 400, 400)
+	row := func(button string) float32 {
+		tt.Click(button)
+		a, ok := tt.AccessByRole(RoleMenuItem, "Open")
+		if !ok {
+			t.Fatalf("no item: %q", tt.Texts())
+		}
+		tt.Key(0, KeyEscape)
+		return a.Bounds.H
+	}
+	// MinHeight(0) from Item, the padding of 3 from the menu's ItemStyle.
+	if item, both := row("Options"), row("Both"); both != item+4 {
+		t.Errorf("row %v high with ItemStyle over Item, %v with Item alone; want 4 more", both, item)
+	}
+}
+
+// TestMenuSeparatorStyle: Menu.SeparatorStyle and
+// PopoverMenuButtonOptions.Separator style the line of a drawn menu's
+// separators, and of its submenus', over the theme's look.
+func TestMenuSeparatorStyle(t *testing.T) {
+	red := style.RGB(255, 0, 0)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(8), style.Align(style.Start)).Children(func() {
+			Box().Style(style.Width(200), style.Height(60)).Label("Area").PopoverMenu(func(m *Menu) {
+				m.Item("Open")
+				m.Separator()
+				m.Item("Close")
+			})
+			Box().Style(style.Width(200), style.Height(60)).Label("Inset").PopoverMenu(func(m *Menu) {
+				m.SeparatorStyle(style.Margin(2, 12), style.Background(red))
+				m.Item("Open")
+				m.Separator()
+				m.Submenu("More", func(m *Menu) {
+					m.Item("A")
+					m.Separator()
+					m.Item("B")
+				})
+			})
+			PopoverMenuButton("Actions", func(m *Menu) {
+				m.Item("Open")
+				m.Separator()
+				m.Item("Close")
+			}, PopoverMenuButtonOptions{Separator: style.MarginX(12)})
+		})
+	}, 600, 600)
+	line := func() Rect {
+		rs := menuBounds(tt, RoleSeparator, "")
+		if len(rs) == 0 {
+			t.Fatalf("no separator: %q", tt.Texts())
+		}
+		return rs[len(rs)-1]
+	}
+	tt.RightClick("Area")
+	plain := line()
+	open, _ := tt.AccessByRole(RoleMenuItem, "Open")
+	if plain.H != 1 || plain.Y != open.Bounds.Y+open.Bounds.H+4 {
+		t.Errorf("the theme's separator is at %v, below a row at %v", plain, open.Bounds)
+	}
+	tt.Key(0, KeyEscape)
+
+	tt.RightClick("Inset")
+	inset := line()
+	open, _ = tt.AccessByRole(RoleMenuItem, "Open")
+	if inset.X != plain.X+12 || inset.W != plain.W-24 || inset.H != 1 || inset.Y != open.Bounds.Y+open.Bounds.H+2 {
+		t.Errorf("the styled separator is at %v, the theme's at %v", inset, plain)
+	}
+	tt.Advance(time.Second)
+	// The line snaps to whole pixels: sample its middle, as inset.Y has a
+	// fraction where the fonts' metrics do (Windows).
+	c := tt.Image().RGBAAt(int(inset.X+inset.W/2), int(inset.Y+inset.H/2))
+	if got := style.RGBA(c.R, c.G, c.B, float32(c.A)/255); got != red {
+		t.Errorf("the styled separator paints %v, want %v", got, red)
+	}
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyRight)
+	if !tt.HasText("B") {
+		t.Fatalf("the submenu did not open: %q", tt.Texts())
+	}
+	if sub := line(); sub.W != plain.W-24 {
+		t.Errorf("the submenu's separator is %v wide, want %v", sub.W, plain.W-24)
+	}
+	tt.Key(0, KeyEscape)
+	tt.Key(0, KeyEscape)
+
+	tt.Click("Actions")
+	if b := line(); b.W != plain.W-24 || b.H != 1 {
+		t.Errorf("the menu button's separator is %v, want %v wide", b, plain.W-24)
+	}
+}

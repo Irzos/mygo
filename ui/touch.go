@@ -17,8 +17,9 @@ import (
 // with OnPointer), drags it. Past the content's ends the content follows
 // less and less far, and goes back as the finger lifts (overscrollKind).
 // Lifted while it moves, it flings the content on, which slows down as
-// UIKit's decelerates (UIScrollView.DecelerationRate.normal), from frame
-// to frame. Held still it long-presses.
+// the system's scroll views do: as UIKit's decelerates on iOS
+// (UIScrollView.DecelerationRate.normal), along OverScroller's spline on
+// Android (touch_spline.go). Held still it long-presses.
 //
 // Desktops send no touches: a window has fingers (engine.touch) only
 // where the platform has touch screens (touch_mobile.go sets newTouch),
@@ -57,7 +58,8 @@ const (
 	touchSlop = 8
 	// flingDecay is how much of its speed a fling keeps each millisecond,
 	// UIKit's normal deceleration; flingStop the speed, in DIPs a second,
-	// under which it stops.
+	// under which it stops. Android's flings follow a spline instead
+	// (androidSpline).
 	flingDecay = 0.998
 	flingStop  = 20
 	// pressDelay is how long a finger on what scrolls waits before it
@@ -192,6 +194,9 @@ type fingers struct {
 	pressTimer, holdTimer func()
 	// backOn is what the surface was last told of the back.
 	backOn, backTold bool
+	// titleScrollY is what the surface was last told of the page's scroll.
+	titleScrollY    float64
+	titleScrollTold bool
 	// tx is the handles and the edit menu of the text a finger edits
 	// (touch_text.go).
 	tx touchText
@@ -254,6 +259,9 @@ type fling struct {
 	x, y   float32
 	vx, vy float32 // DIPs a second
 	at     time.Time
+	// spline is each axis's way along OverScroller's spline from at, on
+	// Android; iOS's flings decay instead.
+	spline [2]splineAxis
 }
 
 // enableTouch has the window follow fingers.
@@ -269,7 +277,11 @@ func newFingers(e *engine) toucher {
 	f := &fingers{e: e, over: map[nodeID]*overState{}}
 	e.on(platform.SurfaceScrollToTop, func(platform.SurfaceEvent) bool { f.scrollToTop(); return false })
 	e.on(platform.SurfaceBackGesture, f.backGesture)
+	e.on(platform.SurfaceScrollsAt, func(ev platform.SurfaceEvent) bool {
+		return f.takesVerticalDrag(float32(ev.X), float32(ev.Y), float32(ev.DY))
+	})
 	e.afterFrame(f.tellBack)
+	e.afterFrame(f.tellTitleScroll)
 	return f
 }
 
@@ -465,8 +477,11 @@ func (f *fingers) pointer(ev *platform.SurfaceEvent) bool {
 			}
 			// The content moves slower than the finger, on the band.
 			f.startBounce(was.target, vx*o.bandSlope(0, f.e, was.target), vy*o.bandSlope(1, f.e, was.target))
-		} else if math.Hypot(float64(vx), float64(vy)) > flingStop && !e.reduceMotion {
+		} else if vx, vy, ok := flingSpeed(vx, vy); ok && !e.reduceMotion {
 			f.fl = fling{on: true, target: was.target, x: was.x0, y: was.y0, vx: vx, vy: vy, at: f.now()}
+			if overscrollKind == overscrollStretch {
+				f.fl.spline = [2]splineAxis{androidSpline(vx, e.scale), androidSpline(vy, e.scale)}
+			}
 			f.stepAt = f.now()
 			e.fingersMove = true
 			e.wake()
@@ -680,6 +695,33 @@ func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 		}
 	}
 	return 0
+}
+
+// takesVerticalDrag reports whether a finger dragging vertically at x, y
+// in direction dy (> 0 down, < 0 up) should be taken by the content rather
+// than an enclosing native sheet: a vertically scrollable container that
+// can scroll that way (not at its top when dragging down, unless it pulls
+// to refresh) or a vertically draggable control.
+func (f *fingers) takesVerticalDrag(x, y, dy float32) bool {
+	e := f.e
+	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
+		n := e.n(id)
+		if xe := e.ext[id]; xe != nil && xe.onPointer != nil && n.flags&flagDisabled == 0 {
+			if xe.touch != nil && xe.touch.drags != 0 {
+				if xe.touch.drags&panY != 0 {
+					return true
+				}
+			} else if n.h > n.w {
+				return true
+			}
+		}
+		if v, _ := f.scrollsAlong(id); v {
+			if dy <= 0 || f.pulls(id) || !f.atStart(id, panY) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // atStart reports whether the content of the scroll container id is at
@@ -1134,27 +1176,38 @@ func (f *fingers) flingStep(now time.Time) bool {
 	if !fl.on {
 		return false
 	}
-	ms := float32(now.Sub(fl.at).Seconds() * 1000)
-	if ms <= 0 {
+	var dx, dy float32
+	ends := false
+	if overscrollKind == overscrollStretch {
+		dx, dy, ends = fl.splineStep(now)
+		if dx == 0 && dy == 0 {
+			fl.on = !ends
+			return fl.on
+		}
+	} else {
+		ms := float32(now.Sub(fl.at).Seconds() * 1000)
+		if ms <= 0 {
+			fl.at = now
+			return true
+		}
+		// The distance of a speed decaying by flingDecay each millisecond.
+		k := float32(math.Pow(flingDecay, float64(ms)))
+		scale := (1 - k) / -float32(math.Log(flingDecay)) / 1000
+		dx, dy = fl.vx*scale, fl.vy*scale
+		if dx == 0 && dy == 0 {
+			// Too soon after the last to move it: the time adds up to the
+			// next frame.
+			return true
+		}
 		fl.at = now
-		return true
+		fl.vx, fl.vy = fl.vx*k, fl.vy*k
+		ends = math.Hypot(float64(fl.vx), float64(fl.vy)) < flingStop
 	}
-	// The distance of a speed decaying by flingDecay each millisecond.
-	k := float32(math.Pow(flingDecay, float64(ms)))
-	scale := (1 - k) / -float32(math.Log(flingDecay)) / 1000
-	dx, dy := fl.vx*scale, fl.vy*scale
-	if dx == 0 && dy == 0 {
-		// Too soon after the last to move it: the time adds up to the
-		// next frame.
-		return true
-	}
-	fl.at = now
-	fl.vx, fl.vy = fl.vx*k, fl.vy*k
 	axes := panAxes(0)
-	if fl.vx != 0 {
+	if dx != 0 {
 		axes |= panX
 	}
-	if fl.vy != 0 {
+	if dy != 0 {
 		axes |= panY
 	}
 	if !f.pan(fl.target, axes, fl.x, fl.y, dx, dy, true) {
@@ -1173,7 +1226,7 @@ func (f *fingers) flingStep(now time.Time) bool {
 		}
 		return false
 	}
-	if math.Hypot(float64(fl.vx), float64(fl.vy)) < flingStop {
+	if ends {
 		fl.on = false
 		return false
 	}
@@ -1300,10 +1353,11 @@ func (e *engine) takesKey(key Key) bool {
 
 // tellBack tells the system whether the content takes its back, after
 // each frame: a layer Escape closes, or a shortcut of Back or Escape, as a
-// Router's that can go back. Without, Android's back leaves the app.
+// Router's that can go back or an overlay's (OverlayShortcut) that closes
+// it. Without, Android's back leaves the app.
 func (f *fingers) tellBack() {
 	e := f.e
-	on := e.takesKey(KeyBack) || e.takesKey(KeyEscape) || f.layerTakesBack()
+	on := e.takesKey(KeyBack) || e.takesKey(KeyEscape) || e.overlayTakes(KeyBack) || e.overlayTakes(KeyEscape) || f.layerTakesBack()
 	if f.backTold && on == f.backOn {
 		return
 	}
@@ -1313,6 +1367,35 @@ func (f *fingers) tellBack() {
 			s.SetBackAvailable(on)
 		}
 	}
+}
+
+func (f *fingers) tellTitleScroll() {
+	e := f.e
+	surf := e.titleScrollSurface()
+	if surf == nil {
+		return
+	}
+	x, y := e.width/2, e.height/2
+	var off float64
+	for id := e.deepHit(Point{x, y}); id != 0; id = e.n(id).parent {
+		v, _ := f.scrollsAlong(id)
+		if !v {
+			continue
+		}
+		if xe := e.ext[id]; xe != nil && xe.virt != nil {
+			o, _, _ := xe.virt.bar()
+			off = float64(o)
+		} else {
+			xe := e.x(id)
+			off = float64(xe.scrollY + xe.overY)
+		}
+		break
+	}
+	if f.titleScrollTold && math.Abs(off-f.titleScrollY) < 0.25 && (off != 0 || f.titleScrollY == 0) {
+		return
+	}
+	f.titleScrollTold, f.titleScrollY = true, off
+	surf.SetTitleScroll(off)
 }
 
 // scrollToTop sends what scrolls under the middle of the window back to

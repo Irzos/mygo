@@ -38,6 +38,7 @@ ui.Text(func() string {
 - `s.FontFeatures`：按标签开启 OpenType 特性，或以 `tag=value` 设置，用逗号分隔：`"tnum"` 让变化的数字等宽，`"liga=0"` 关闭连字。
 - `s.TabSize`：从每行开头起，每隔这么多个字体空格设一个制表位，如同 CSS 的 `tab-size`。不设置时，制表位由系统的文本引擎决定，各系统不同。
 - `s.Balance` 让各行长度大致相同，如同 CSS 的 `text-wrap: balance`，两行的标题在接近中间处断开；`s.Pretty` 避免每个段落的最后一行只有一个单词，如同 `text-wrap: pretty`；`s.Ellipsis` 代替 `…` 作为 `MaxLines` 或 `SingleLine` 截断文本的结尾。与 `MaxLines` 和 `SingleLine` 一样，它们只作用于元素自身的文本。
+- `s.BreakAll` 在任意两个字素之间断行，单词内部也可以，如同 CSS 的 `word-break: break-all` 和系统的按字符换行：日志行、路径或 JSON 填满每一行，而不是把长单词移到下一行。字母及其附加符号、emoji 保持完整，行尾的空格悬挂，选择或复制得到的仍是原文。`NoWrap` 优先于它。元素内部的文本都会继承它，比如日志视图只需在列表上设置一次。
 - `s.SelectionColor`：选中文本的高亮颜色，代替主题的 `Selection`，例如彩色气泡上的文本需要在气泡上看得见的高亮；`s.CaretColor`：文本输入框插入符的颜色。
 
 ```go
