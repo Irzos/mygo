@@ -318,13 +318,16 @@ term, err := terminal.New(terminal.Options{
   closed once the program exited, and `ExitCode` returns its code (-1 for
   a program that could not start); the terminal then shows "[Process
   exited]" ("[Disconnected]" with `Conn`).
-- `OnDirChange` receives the decoded path as `Dir()` returns it when OSC 7
-  first reports a working directory and when the path changes. It runs
-  after parsing, on the terminal's reader goroutine or within `Feed`.
-  When one chunk contains several reports, it observes the final directory.
 - `NoExitMessage` leaves that line out, for an app that tells of the end
   in its own way, or closes the view: `OnExit`, `Done` and `ExitCode` are
   the same either way.
+- `OnDirChange` receives the decoded path as `Dir()` returns it when OSC 7
+  first reports a working directory and when the path changes. A reset
+  (RIS) or an empty OSC 7 clears `Dir()` without a call, and the same
+  directory reported again after it is no change. It runs after parsing,
+  on the terminal's reader goroutine or within `Feed`, and holds up the
+  output that follows while it runs. When one chunk contains several
+  reports, it observes the final directory.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
   `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,

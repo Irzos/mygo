@@ -220,9 +220,11 @@ type Options struct {
 	OnBell   func()
 	OnNotify func(title, body string)
 	// OnDirChange reports the first working directory set by OSC 7 and
-	// subsequent changes, with the same decoded path as Terminal.Dir.
-	// It runs after parsing, on the terminal's reader goroutine or within
-	// Feed. Calls to the terminal are safe in it.
+	// subsequent changes, with the same decoded path as Terminal.Dir. A
+	// reset (RIS) or an empty OSC 7 clears Dir without a call, and the
+	// directory reported again after it is no change. It runs after
+	// parsing, on the terminal's reader goroutine or within Feed. Calls to
+	// the terminal are safe in it.
 	OnDirChange func(dir string)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
@@ -546,6 +548,7 @@ type Terminal struct {
 	events  events
 	closed  bool
 	clipOut []string // what programs copied, for the view to write
+	lastDir string   // the directory OnDirChange last reported
 
 	// input follows ConPTY's win32-input-mode (DEC private mode 9001),
 	// which keys are sent in while it is on (encodeWin32Key).
@@ -875,7 +878,7 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
-	var oldPwd, newPwd string
+	var dir string
 	onDirChange := t.opts.OnDirChange
 	if t.term != nil {
 		if t.opts.ShellIntegration {
@@ -885,12 +888,13 @@ func (t *Terminal) write(p []byte) {
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
 		}
-		if onDirChange != nil {
-			oldPwd = t.term.Pwd()
-		}
 		t.term.Write(p)
 		if onDirChange != nil {
-			newPwd = t.term.Pwd()
+			// Compared with the last one reported, not the one before this
+			// chunk, so that a directory cleared and set again is no change.
+			if d := fileURLPath(t.term.Pwd()); d != "" && d != t.lastDir {
+				t.lastDir, dir = d, d
+			}
 		}
 		ev, t.events = t.events, events{}
 		if ev.title {
@@ -899,10 +903,8 @@ func (t *Terminal) write(p []byte) {
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
-	if onDirChange != nil && newPwd != oldPwd {
-		if dir := fileURLPath(newPwd); dir != "" && dir != fileURLPath(oldPwd) {
-			onDirChange(dir)
-		}
+	if dir != "" {
+		onDirChange(dir)
 	}
 	t.redraw()
 }

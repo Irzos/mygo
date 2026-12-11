@@ -876,6 +876,23 @@ func TestDirChange(t *testing.T) {
 	const next = "/tmp/other project"
 	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x1b\\"))
 	check(next, first, next)
+
+	// A reset, or an empty OSC 7, clears the directory without a call,
+	// and the shell reporting the same one again is no change.
+	term.Feed([]byte("\x1bc"))
+	check("", first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+	term.Feed([]byte("\x1b]7;\x07"))
+	check("", first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+
+	// A directory set and set back within one chunk is no change either.
+	term.Feed([]byte("\x1b]7;file://host/tmp\x07\x1b]7;file://host/tmp/other%20project\x07"))
+	check(next, first, next)
+	term.Feed([]byte("\x1b]7;file://host/tmp/my%20project\x07"))
+	check(first, first, next, first)
 }
 
 func TestExit(t *testing.T) {
