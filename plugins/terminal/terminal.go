@@ -219,6 +219,11 @@ type Options struct {
 	OnExit   func(code int)
 	OnBell   func()
 	OnNotify func(title, body string)
+	// OnDirChange reports the first working directory set by OSC 7 and
+	// subsequent changes, with the same decoded path as Terminal.Dir.
+	// It runs after parsing, on the terminal's reader goroutine or within
+	// Feed. Calls to the terminal are safe in it.
+	OnDirChange func(dir string)
 	// OnPasteStatus tells how a paste goes that a program reads itself
 	// (mode 5522, see PasteData), on a goroutine of the terminal: offered,
 	// then sending as the program reads, then sent; or not taken when the
@@ -870,6 +875,8 @@ func (t *Terminal) write(p []byte) {
 	t.mu.Lock()
 	var ev events
 	var title string
+	var oldPwd, newPwd string
+	onDirChange := t.opts.OnDirChange
 	if t.term != nil {
 		if t.opts.ShellIntegration {
 			t.prompt.feed(p)
@@ -878,7 +885,13 @@ func (t *Terminal) write(p []byte) {
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
 		}
+		if onDirChange != nil {
+			oldPwd = t.term.Pwd()
+		}
 		t.term.Write(p)
+		if onDirChange != nil {
+			newPwd = t.term.Pwd()
+		}
 		ev, t.events = t.events, events{}
 		if ev.title {
 			title = t.term.Title()
@@ -886,6 +899,11 @@ func (t *Terminal) write(p []byte) {
 	}
 	t.mu.Unlock()
 	t.fire(ev, title)
+	if onDirChange != nil && newPwd != oldPwd {
+		if dir := fileURLPath(newPwd); dir != "" && dir != fileURLPath(oldPwd) {
+			onDirChange(dir)
+		}
+	}
 	t.redraw()
 }
 
