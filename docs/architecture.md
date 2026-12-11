@@ -5915,7 +5915,10 @@ make it work, and phones a fourth:
   (`placeBuild`, `syncResources`): only files whose permissions, size or
   modification time changed are replaced, so a program the running app
   started from them, which Windows keeps from being moved, does not stop
-  a rebuild unless it changed (#1905).
+  a rebuild unless it changed (#1905). When a changed one is in use
+  (`resourceInUseError`), `placeDevBuild` stops the running build, whose
+  processes `kill` waits for, and places the build again: only a file
+  that something else keeps fails the build, by name.
   - Builds run with `MYGO_DEV=1`, which the core takes out of its
     environment (`dev.go`): `App.Relaunch` then exits with code 75, which
     has `mygo dev` start the same build again, with the arguments

@@ -415,8 +415,10 @@ type TextInputState struct {
 	ShowKeyboard uint32
 }
 
-// TextTraits describe a text input to on-screen keyboards, as phones have.
-// Other platforms ignore them. Zero values are the keyboard's defaults.
+// TextTraits describe a text input to on-screen keyboards. On macOS and
+// Windows, ASCII keyboard kinds also start the input in alphanumeric mode
+// while leaving the input method available. Zero values are the keyboard's
+// defaults.
 type TextTraits struct {
 	Keyboard    KeyboardKind
 	ReturnKey   ReturnKeyKind
@@ -438,7 +440,20 @@ const (
 	KeyboardPhone
 	KeyboardURL
 	KeyboardSearch
+	// KeyboardASCII requests a keyboard capable of entering ASCII characters.
+	KeyboardASCII
 )
+
+// ASCII reports whether the kind starts in alphanumeric mode on desktops
+// that support it.
+func (k KeyboardKind) ASCII() bool {
+	switch k {
+	case KeyboardASCII, KeyboardEmail, KeyboardURL, KeyboardNumber, KeyboardDecimal, KeyboardPhone:
+		return true
+	default:
+		return false
+	}
+}
 
 // ReturnKeyKind is what the return key of an on-screen keyboard says.
 type ReturnKeyKind uint8

@@ -360,14 +360,17 @@ func (d *DiffState) mountDivider() ui.Element {
 	}
 	held := ui.NewSignal(false)
 	bridged := ui.NewSignal(d.unaligned())
-	div := ui.Box().Role(ui.RoleSplitter).Label(tx.Divider()).Focusable().
+	var div ui.Element
+	// The line is the divider's own mark of the focus too: a ring round a
+	// one DIP line reads as two lines, so it takes none.
+	div = ui.Box().Role(ui.RoleSplitter).Label(tx.Divider()).Focusable().FocusRing(false).
 		Style(style.Dynamic(func() style.Attr {
 			bg := style.Palette.Border
 			if bridged.Get() {
 				// The bridge of connectors is there instead.
 				bg = style.Transparent
 			}
-			if held.Get() {
+			if held.Get() || div.FocusVisible() {
 				bg = style.Palette.Accent
 			}
 			return style.Background(bg)
@@ -395,17 +398,18 @@ func (d *DiffState) mountGrip() ui.Element {
 	var grab float32
 	held, move, bridged := d.held, d.move, d.bridgeOn
 	div := d.divider
-	grip := ui.Box().Style(style.Cursor(style.CursorResizeEW))
+	hovered := ui.NewSignal(false)
+	grip := ui.Box().Style(style.Cursor(style.CursorResizeEW)).OnHover(hovered.Set)
 	grip.Children(func() {
 		// The line, over the separators spanning the sides, as the
 		// divider is under them; with connectors, where the bridge is,
-		// only while it is held.
+		// only while the pointer is over it or it is held.
 		ui.Box().Style(style.Dynamic(func() style.Attr {
 			bg := style.Palette.Border
-			if bridged.Get() {
+			if bridged.Get() && !hovered.Get() {
 				bg = style.Transparent
 			}
-			if held.Get() {
+			if held.Get() || div.FocusVisible() {
 				bg = style.Palette.Accent
 			}
 			return style.Of(style.Position(style.Absolute), style.Left((dividerGrip-1)/2), style.Top(0), style.Bottom(0), style.Width(1), style.Background(bg))

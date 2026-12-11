@@ -348,7 +348,10 @@ func (w *window) create() {
 	if o.FullScreen {
 		send(w.win, "toggleFullScreen:", 0)
 	} else if o.Maximized {
-		send(w.win, "zoom:", 0)
+		// Not zoom: alone, which toggles: a window made at its standard
+		// frame, as one whose state was saved filling the work area is,
+		// is zoomed already, and zoom: would shrink it (#3346).
+		w.Maximize()
 	}
 }
 

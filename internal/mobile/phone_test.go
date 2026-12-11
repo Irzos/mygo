@@ -103,6 +103,26 @@ func settle(h *fakeHost) {
 	})
 }
 
+func TestKeyboardNames(t *testing.T) {
+	for _, tc := range []struct {
+		kind platform.KeyboardKind
+		want string
+	}{
+		{platform.KeyboardDefault, ""},
+		{platform.KeyboardEmail, "email"},
+		{platform.KeyboardNumber, "number"},
+		{platform.KeyboardDecimal, "decimal"},
+		{platform.KeyboardPhone, "phone"},
+		{platform.KeyboardURL, "url"},
+		{platform.KeyboardSearch, "search"},
+		{platform.KeyboardASCII, "ascii"},
+	} {
+		if got := keyboardNames[tc.kind]; got != tc.want {
+			t.Errorf("keyboardNames[%d] = %q, want %q", tc.kind, got, tc.want)
+		}
+	}
+}
+
 // The keyboard edits the document through its client, by UTF-16 offsets, and
 // gets the state after each edit in the answer.
 func TestKeyboardEdits(t *testing.T) {

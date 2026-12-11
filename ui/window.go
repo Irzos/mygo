@@ -280,6 +280,9 @@ type windowHost struct {
 	held, inputDue bool
 	shown          bool
 	detached       bool
+	// timers are the runtime's timers of after not fired yet, which
+	// detach stops.
+	timers map[*time.Timer]struct{}
 	// view is the view to make, until the window first needs it (mount).
 	view func()
 	bg   scene.Color
@@ -368,26 +371,36 @@ func (h *windowHost) clipboard() clipboard {
 func (h *windowHost) now() time.Time { return time.Now() }
 
 // wakeAt runs the engine's timers due at t, on the main thread.
-func (h *windowHost) wakeAt(t time.Time) {
-	time.AfterFunc(time.Until(t), func() {
-		h.post(func() {
-			if !h.detached {
-				h.e.runTimers(time.Now())
-			}
-		})
-	})
+func (h *windowHost) wakeAt(t time.Time) (stop func()) {
+	return h.after(time.Until(t), func() { h.e.runTimers(time.Now()) })
 }
 
 // later runs fn on the main thread once d passed, unless the content was
 // detached meanwhile.
-func (h *windowHost) later(d time.Duration, fn func()) {
-	time.AfterFunc(d, func() {
+func (h *windowHost) later(d time.Duration, fn func()) { h.after(d, fn) }
+
+// after runs fn on the main thread once d passed, unless the content was
+// detached meanwhile, and returns a function stopping it. The runtime
+// holds the timer, and so the window, until it fires: detach stops those
+// not fired, so that a window closed goes at once (#3376).
+func (h *windowHost) after(d time.Duration, fn func()) (stop func()) {
+	var rt *time.Timer
+	rt = time.AfterFunc(d, func() {
 		h.post(func() {
+			delete(h.timers, rt)
 			if !h.detached {
 				fn()
 			}
 		})
 	})
+	if h.timers == nil {
+		h.timers = map[*time.Timer]struct{}{}
+	}
+	h.timers[rt] = struct{}{}
+	return func() {
+		rt.Stop()
+		delete(h.timers, rt)
+	}
 }
 
 func (h *windowHost) popupMenu(m *platform.Menu, x, y float32, chosen func(int)) bool {
@@ -849,6 +862,10 @@ func (h *windowHost) capture() (int, int, []byte) {
 func (h *windowHost) detach() {
 	h.detached = true
 	h.e.close()
+	for rt := range h.timers {
+		rt.Stop()
+	}
+	h.timers = nil
 	h.soft.Release()
 	if h.gpu != nil {
 		h.gpu.Release()
@@ -886,7 +903,24 @@ func (e *engine) close() {
 		}
 	}
 	e.layers = nil
-	e.nodes, e.texts, e.tcache, e.ext = nil, nil, nil, nil
+	e.stopTimers()
+	if e.loops != nil {
+		// Loops made outside a component (in a handler) belong to none,
+		// which would stop them: they stop for good with the window.
+		e.loops.dispose()
+		e.loops = nil
+	}
+	if t, ok := e.tracks.(*scrollTracks); ok {
+		t.unbind()
+	}
+	e.tracks = nil
+	// What the app may still hold of the window, its Context, an
+	// element, a ScrollState or a FrameLoop, holds no more than the
+	// engine itself (#3374): the style table of a window open long grows
+	// to megabytes.
+	e.nodes, e.texts, e.tcache, e.ext, e.inks = nil, nil, nil, nil, nil
+	e.keys, e.clips, e.free, e.retired = nil, nil, nil, nil
+	e.styles = styleTable{}
 	e.cur, e.prev = &scene.Scene{}, &scene.Scene{}
 }
 

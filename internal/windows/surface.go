@@ -34,6 +34,9 @@ var (
 	procSetDIBitsToDevice     = gdi32.NewProc("SetDIBitsToDevice")
 	procImmGetContext         = imm32.NewProc("ImmGetContext")
 	procImmReleaseContext     = imm32.NewProc("ImmReleaseContext")
+	procImmGetConversion      = imm32.NewProc("ImmGetConversionStatus")
+	procImmSetConversion      = imm32.NewProc("ImmSetConversionStatus")
+	procSetInputScope         = systemDLL("msctf.dll").NewProc("SetInputScope")
 	procImmGetCompositionStrW = imm32.NewProc("ImmGetCompositionStringW")
 	procImmSetCompositionWnd  = imm32.NewProc("ImmSetCompositionWindow")
 	procImmSetCandidateWindow = imm32.NewProc("ImmSetCandidateWindow")
@@ -87,6 +90,8 @@ const (
 	cfsPoint             = 0x0002
 	cfsExclude           = 0x0080
 	iaceDefault          = 0x0010
+	imeCModeNative       = 0x0001
+	imeCModeFullShape    = 0x0008
 	imnCloseCandidate    = 0x0004
 	imnOpenCandidate     = 0x0005
 	niCompositionStr     = 0x0015
@@ -145,6 +150,12 @@ type surface struct {
 	caret      platform.RectF
 	input      platform.TextInputState
 	candidates uint32 // the bit set of open candidate lists
+
+	// The default input context is shared by the thread's windows: imeASCII
+	// says an ASCII field changed its conversion mode, and imeConversion is
+	// the user's mode to put back before the focus leaves.
+	imeConversion uint32
+	imeASCII      bool
 
 	// pointerAt is where on the screen the last WM_POINTER message's
 	// pointer was, in pixels (pointerMessage).
@@ -328,6 +339,12 @@ func (s *surface) unpainted() bool {
 const (
 	dwmwaCloak   = 13 // DWMWA_CLOAK
 	timerUncloak = 3  // the surface's timer that shows a window still cloaked
+	// timerIMEASCII starts a focused ASCII field in alphanumeric mode.
+	timerIMEASCII    = 6
+	userTimerMinimum = 10 // USER_TIMER_MINIMUM, in milliseconds
+
+	isDefault               = 0  // IS_DEFAULT
+	isAlphanumericHalfWidth = 40 // IS_ALPHANUMERIC_HALFWIDTH
 )
 
 var uncloakAfter = time.Second
@@ -740,7 +757,8 @@ func imeEnabled(t platform.TextInputState) bool {
 
 func (s *surface) SetTextInput(t platform.TextInputState) {
 	active, caret := imeEnabled(t), t.Caret
-	if s.input.Active && s.input.Client != t.Client {
+	changedClient := s.input.Client != t.Client
+	if s.input.Active && changedClient {
 		s.clientComposition.Reset()
 		if himc, _, _ := procImmGetContext.Call(s.hwnd); himc != 0 {
 			procImmNotifyIME.Call(himc, niCompositionStr, cpsCancel, 0)
@@ -749,6 +767,10 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 		s.reconvert = nil
 	}
 	s.input = t
+	ascii := active && t.Traits.Keyboard.ASCII()
+	if !ascii {
+		s.setIMEASCII(false) // restore before disassociating the context
+	}
 	if active != s.ime {
 		s.ime = active
 		if active {
@@ -762,10 +784,54 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 			procImmAssociateContextEx.Call(s.hwnd, 0, 0)
 		}
 	}
+	if ascii && (!s.imeASCII || changedClient) {
+		// Microsoft Pinyin sets its own mode once it has seen the focus
+		// arrive, after this: switch when the queue has gone quiet.
+		procSetTimer.Call(s.hwnd, timerIMEASCII, userTimerMinimum, 0)
+	}
 	s.caret = caret
 	if active {
 		s.placeIME()
 	}
+}
+
+// setIMEASCII starts an ASCII field in alphanumeric mode, or puts the
+// user's mode back as it leaves. Microsoft Pinyin keeps composing on
+// either the input scope or the conversion mode alone; it takes both.
+func (s *surface) setIMEASCII(ascii bool) {
+	if !ascii {
+		procKillTimer.Call(s.hwnd, timerIMEASCII)
+		if !s.imeASCII {
+			return
+		}
+		s.imeASCII = false
+		if has(procSetInputScope) {
+			procSetInputScope.Call(s.hwnd, isDefault)
+		}
+	} else if focus, _, _ := procGetFocus.Call(); focus != s.hwnd {
+		return // the window laid out a focused field before it has the keyboard
+	}
+	himc, _, _ := procImmGetContext.Call(s.hwnd)
+	if himc == 0 {
+		return
+	}
+	defer procImmReleaseContext.Call(s.hwnd, himc)
+	var conversion, sentence uint32
+	if ok, _, _ := procImmGetConversion.Call(himc, uintptr(unsafe.Pointer(&conversion)), uintptr(unsafe.Pointer(&sentence))); ok == 0 {
+		return
+	}
+	if ascii {
+		if !s.imeASCII {
+			s.imeConversion, s.imeASCII = conversion, true
+		}
+		if has(procSetInputScope) {
+			procSetInputScope.Call(s.hwnd, isAlphanumericHalfWidth)
+		}
+		conversion &^= imeCModeNative | imeCModeFullShape
+	} else {
+		conversion = s.imeConversion
+	}
+	procImmSetConversion.Call(himc, uintptr(conversion), uintptr(sentence))
 }
 
 // placeIME puts the input method's composition and candidate windows at
@@ -902,6 +968,13 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			return 0, true // the web view under the pointer takes it
 		}
 	case wmTimer:
+		if wp == timerIMEASCII {
+			procKillTimer.Call(hwnd, timerIMEASCII)
+			if s.ime && s.input.Traits.Keyboard.ASCII() {
+				s.setIMEASCII(true)
+			}
+			return 0, true
+		}
 		if wp == timerUncloak {
 			procKillTimer.Call(hwnd, timerUncloak)
 			s.uncloak()
@@ -1128,8 +1201,14 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return dlgcWantAllKeys | dlgcWantChars, true
 	case wmSetFocus:
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		// A field that took the focus before the window had the keyboard
+		// switches now: the content need not tell it again.
+		if s.ime && s.input.Traits.Keyboard.ASCII() && !s.imeASCII {
+			procSetTimer.Call(hwnd, timerIMEASCII, userTimerMinimum, 0)
+		}
 		return 0, true
 	case wmKillFocus:
+		s.setIMEASCII(false)
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
 		return 0, true
 	case wmKeyDown, wmSysKeyDown:
@@ -1276,6 +1355,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmGetObject:
 		return s.getObject(wp, lp)
 	case wmDestroy:
+		s.setIMEASCII(false)
 		s.CancelDataDrag()
 		s.destroyAccess()
 		s.revokeFileDrops()

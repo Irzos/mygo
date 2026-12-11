@@ -639,6 +639,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                 "done" -> EditorInfo.IME_ACTION_DONE
                 else -> if (c.multiline) EditorInfo.IME_ACTION_NONE else EditorInfo.IME_ACTION_DONE
             }
+            if (c.keyboard == "ascii") info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_FORCE_ASCII
             if (c.multiline && c.returnKey.isEmpty()) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_ENTER_ACTION
             info.initialSelStart = c.selStart.toInt()
             info.initialSelEnd = c.selEnd.toInt()

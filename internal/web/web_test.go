@@ -428,6 +428,7 @@ func TestInputMode(t *testing.T) {
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardEmail}}, "email"},
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardURL}}, "url"},
 		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardSearch}}, "search"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardASCII}}, "text"},
 	} {
 		if got := inputMode(tc.state); got != tc.want {
 			t.Errorf("inputMode(%+v) = %q, want %q", tc.state, got, tc.want)

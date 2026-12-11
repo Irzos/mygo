@@ -994,6 +994,7 @@ func inputMode(t platform.TextInputState) string {
 	case platform.KeyboardSearch:
 		return "search"
 	}
+	// Both the default keyboard and KeyboardASCII use the text inputmode.
 	return "text"
 }
 

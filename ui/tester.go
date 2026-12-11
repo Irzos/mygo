@@ -133,9 +133,9 @@ func (h *testHost) pending() bool {
 	defer h.mu.Unlock()
 	return len(h.posted) > 0
 }
-func (h *testHost) clipboard() clipboard { return &h.clip }
-func (h *testHost) now() time.Time       { return h.clock }
-func (h *testHost) wakeAt(time.Time)     {}
+func (h *testHost) clipboard() clipboard    { return &h.clip }
+func (h *testHost) now() time.Time          { return h.clock }
+func (h *testHost) wakeAt(time.Time) func() { return nil }
 
 func (h *testHost) popupMenu(m *platform.Menu, x, y float32, chosen func(int)) bool {
 	if !h.native {

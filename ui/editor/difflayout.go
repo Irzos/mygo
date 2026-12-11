@@ -108,8 +108,15 @@ func (d *DiffState) prepare() {
 			}
 		}
 	}
-	hideA = hideEnd(hideA, nA, viewA.text.LineCount())
-	hideB = hideEnd(hideB, nB, viewB.text.LineCount())
+	// With connectors, the side of a file added or deleted keeps its one
+	// empty line, unnumbered: the line across it marks where the other
+	// side's lines would go, as the lines across any change a side lacks.
+	if !(d.unaligned() && nA == 0 && len(d.model.hunks) > 0) {
+		hideA = hideEnd(hideA, nA, viewA.text.LineCount())
+	}
+	if !(d.unaligned() && nB == 0 && len(d.model.hunks) > 0) {
+		hideB = hideEnd(hideB, nB, viewB.text.LineCount())
+	}
 	// A patch's hunks under their headers: above their first line, or,
 	// for a hunk with no lines left on a side, below its last line, after
 	// what the hunk before puts there (late).

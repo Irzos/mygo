@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"image/color"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,8 +115,8 @@ func TestDiffViewerConnectorsSeparators(t *testing.T) {
 }
 
 // With connectors, the line between the sides that takes the focus and
-// the arrows is still a line, in the middle of the bridge, so that its
-// focus ring goes around the handle; each side's separator is read once,
+// the arrows is still a line, in the middle of the bridge, where it shows
+// its focus; each side's separator is read once,
 // and a separator's half over the new side is Blank to the app's.
 func TestDiffViewerConnectorsDividerAndSeparators(t *testing.T) {
 	var old, nw strings.Builder
@@ -161,5 +162,84 @@ func TestDiffViewerConnectorsDividerAndSeparators(t *testing.T) {
 	}
 	if groups != full {
 		t.Fatalf("%d separators read, want %d, one each", groups, full)
+	}
+}
+
+// A file added has no lines on its old side, which still marks with a line
+// across where the new lines go, as any change a side lacks.
+func TestDiffViewerConnectorsMarkAFileAddedOnTheEmptySide(t *testing.T) {
+	d := &DiffState{Old: NewBuffer(""), New: NewBuffer("one\ntwo\nthree\n"), Connectors: true}
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	tt.Frame()
+	if st := d.sides[0].lineStyle(0); st.edgeTop.A == 0 {
+		t.Fatal("the empty old side has no line across where the new lines go")
+	}
+	for _, span := range d.sides[0].hide {
+		if span.from <= 0 && span.to >= 0 {
+			t.Fatal("the empty old side's one line is hidden, so its mark is not drawn")
+		}
+	}
+}
+
+// dividerColumns is the color of each column across the line between the
+// sides, from 3 DIPs left of it to 3 right, at y.
+func dividerColumns(tt *tester, y int) [7]color.RGBA {
+	div, _ := accessOf(tt, ui.RoleSplitter, "")
+	img := tt.Image()
+	var cs [7]color.RGBA
+	for i := range cs {
+		cs[i] = img.RGBAAt(int(div.Bounds.X+0.5)+i-3, y)
+	}
+	return cs
+}
+
+// The divider shows the focus by its own line taking the accent, not by a
+// ring round a line 1 DIP wide, which reads as two more lines beside it.
+func TestDiffViewerDividerShowsFocusAsItsLine(t *testing.T) {
+	for _, connectors := range []bool{false, true} {
+		old, nw := "a\nb\nc\n", "a\nadded\nb\nc\n"
+		d := &DiffState{Old: NewBuffer(old), New: NewBuffer(nw), Connectors: connectors}
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
+		tt.Frame()
+		tt.Frame()
+		rest := dividerColumns(tt, 300)
+		div, _ := accessOf(tt, ui.RoleSplitter, "")
+		if err := tt.Focus(div.Label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		focused := dividerColumns(tt, 300)
+		for i := range focused {
+			if i != 3 && focused[i] != rest[i] {
+				t.Fatalf("connectors %v: with the focus, column %d beside the line is %v, was %v: a ring", connectors, i-3, focused[i], rest[i])
+			}
+		}
+		if focused[3] == rest[3] || focused[3] == focused[2] {
+			t.Fatalf("connectors %v: the focused line is %v, as it was (%v)", connectors, focused[3], rest[3])
+		}
+	}
+}
+
+// With connectors, the line between the sides is under the bridge, and
+// shows while the pointer is over its handle, to find it by.
+func TestDiffViewerConnectorsDividerShowsUnderThePointer(t *testing.T) {
+	d := &DiffState{Old: NewBuffer("a\nb\nc\n"), New: NewBuffer("a\nadded\nb\nc\n"), Connectors: true}
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
+	tt.Frame()
+	tt.Frame()
+	if cs := dividerColumns(tt, 300); cs[3] != cs[2] {
+		t.Fatalf("the line shows across the bridge with the pointer away: %v", cs)
+	}
+	div, _ := accessOf(tt, ui.RoleSplitter, "")
+	tt.MoveTo(ui.Point{X: float32(div.Bounds.X) + 0.5, Y: 300})
+	tt.Frame()
+	if cs := dividerColumns(tt, 300); cs[3] == cs[2] {
+		t.Fatalf("the line does not show with the pointer over its handle: %v", cs)
+	}
+	tt.MoveTo(ui.Point{X: 100, Y: 300})
+	tt.Frame()
+	if cs := dividerColumns(tt, 300); cs[3] != cs[2] {
+		t.Fatalf("the line still shows after the pointer left: %v", cs)
 	}
 }
