@@ -44,6 +44,34 @@ paths encoded as escaped file URLs; `Data.Files` accepts local paths only,
 ignoring remote authorities and non-file URLs. Files are neither read nor
 deleted. Use one item per path (`FileData` does this automatically).
 
+## Promised files in Finder and Explorer
+
+Use `mygo.StartFileDrag` from a primary-button drag gesture to offer files
+that take time to generate or download. Pass names and optional sizes up
+front. Finder uses AppKit file promises, and Explorer uses indexed virtual
+file streams. The writers run on goroutines when the drop target requests
+the contents after release. They can run concurrently for different files.
+
+```go
+// In the pointer handler, after the movement threshold.
+err := mygo.StartFileDrag(win, []transfer.FilePromise{
+    {Name: name, Size: size, Write: func(dst io.Writer) error {
+        return downloadFile(dst) // Write the contents or return a download error.
+    }},
+}, mygo.DragOptions{})
+```
+
+A promised drag copies one or more regular files and requires a native UI
+window. On other platforms, check the returned error with
+`errors.Is(err, errors.ErrUnsupported)`. `DragOptions.Done` reports the
+gesture's result on the main thread. Keep any resources used by the writers
+alive after `Done`, since the destination can request contents later. Handle
+transfer progress or errors in the writers if your app displays them.
+
+Use `FileData` to transfer existing local paths. A general `Lazy`
+representation can be requested during hover, so use a file promise to
+defer content production until a drop.
+
 ## Clipboard discovery and reading
 
 `Clipboard.Formats` returns portable names without requesting representations.

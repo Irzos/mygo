@@ -30,6 +30,7 @@ var (
 type macDataSource struct {
 	r            platform.DragRequest
 	s            *surface
+	externalOnly bool
 	obj, session id
 	providers    []id
 	err          error
@@ -53,7 +54,9 @@ func registerDataDragClasses() {
 	classDef("MyGoDragSource", "NSObject", []string{"NSDraggingSource"}, []objc.MethodDef{
 		method("draggingSession:sourceOperationMaskForDraggingContext:", func(self id, _ objc.SEL, session id, context int) uint {
 			if src := macDragSources[self]; src != nil {
-				return macOperations(src.r.Operations)
+				if !src.externalOnly || context == 0 { // NSDraggingContextOutsideApplication
+					return macOperations(src.r.Operations)
+				}
 			}
 			return 0
 		}),
@@ -194,12 +197,16 @@ func (s *surface) SetDropFormats(formats []transfer.Format) {
 }
 
 func (s *surface) StartDataDrag(r platform.DragRequest) {
+	s.startDraggingItems(r, false, (*macDataSource).pasteboardItems)
+}
+
+func (s *surface) startDraggingItems(r platform.DragRequest, externalOnly bool, writers func(*macDataSource) []id) {
 	if s.w.closed || s.w.lastMouseDown == 0 {
 		r.Done(transfer.Result{Err: errors.New("mygo: native drag needs a pointer gesture")})
 		return
 	}
 	withPool(func() {
-		src := &macDataSource{r: r, s: s, obj: send(send(class("MyGoDragSource"), "alloc"), "init")}
+		src := &macDataSource{r: r, s: s, externalOnly: externalOnly, obj: send(send(class("MyGoDragSource"), "alloc"), "init")}
 		macDragSources[src.obj], s.dataDrag = src, src
 		img := send(class("NSImage"), "imageNamed:", uintptr(nsString("NSMultipleDocuments")))
 		width, height := r.Width, r.Height
@@ -219,8 +226,14 @@ func (s *surface) StartDataDrag(r platform.DragRequest) {
 			p := msgPointFromView(s.view, sel("convertPoint:fromView:"), msgPoint(s.w.lastMouseDown, sel("locationInWindow")), 0)
 			x, y = p.X, p.Y
 		}
+		items := writers(src)
+		if len(items) == 0 {
+			src.err = errors.New("mygo: AppKit failed to create drag items")
+			src.finish(0)
+			return
+		}
 		var dragging []id
-		for n, pb := range src.pasteboardItems() {
+		for n, pb := range items {
 			di := autorelease(send(send(class("NSDraggingItem"), "alloc"), "initWithPasteboardWriter:", uintptr(pb)))
 			frame := NSRect{Origin: NSPoint{x - float64(r.HotX) + float64(n*3), y - float64(r.HotY) + float64(n*3)}, Size: NSSize{float64(width), float64(height)}}
 			msgDraggingFrame(di, sel("setDraggingFrame:contents:"), frame, img)

@@ -5,6 +5,7 @@ package mygo
 import (
 	"github.com/egoist/mygo/internal/platform"
 	win "github.com/egoist/mygo/internal/windows"
+	"github.com/egoist/mygo/transfer"
 )
 
 func newBackend() platform.Backend { return win.New() }
@@ -30,3 +31,7 @@ func linkBadges() { win.LinkBadges() }
 var openProxyStore = win.NewProxyDataStore
 
 func supportsSessionProxy() bool { return win.SessionProxySupported() }
+
+func fileDragStarter(s platform.Surface) func(platform.DragRequest, []transfer.FilePromise) {
+	return win.FileDragStarter(s)
+}

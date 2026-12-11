@@ -132,6 +132,11 @@ row.DragData(data, transfer.DragOptions{
 
 `Done` 在主线程上运行一次，取消、原生启动失败、源被移除和窗口关闭时也是如此。Escape 通过系统的拖动跟踪器取消拖动。`Window.CancelDataDrag()` 可以从任意 goroutine 取消该窗口拥有的源。`Window.StartDataDrag` 直接从当前的原生指针手势开始传输；元素通常使用 `DragData`，以便应用移动阈值。
 
+下载或生成文件时，可以在指针移动超过拖动阈值后调用
+`mygo.StartFileDrag`，传入文件名和 `transfer.FilePromise` 的写入函数。
+Finder 和 Explorer 在放下后请求文件内容，写入函数这时才在后台运行。
+该 API 支持复制一个或多个普通文件。
+
 `Result.Operation` 是目标的最终效果。`Canceled` 表示没有发生放下；`Escaped` 区分用户取消的拖动（Escape、`CancelDataDrag` 或关闭窗口）与在没有目标处松开的拖动；`Point` 是拖动结束的位置，使用 `Screen.CursorScreenPoint` 的屏幕坐标。MyGo 从不删除文件；只有在移动成功后才移除应用的记录，并要考虑会自行移动文件的文件管理器。
 
 默认预览是源元素的快照，最大为 512 DIP。要使用自定义预览（每个维度最多 4096 像素），把 `DragOptions.Preview` 设为一个 `image.Image`，把 `Hotspot` 设为它的指针偏移；图像在拖动开始时复制，一个像素对应一个 DIP。

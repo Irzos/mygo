@@ -54,14 +54,8 @@ func (w *Window) startDataDrag(data transfer.Data, local any, options DragOption
 }
 
 func (w *Window) startDataDragPrepared(data transfer.Data, local any, options DragOptions, x, y float64, pix []byte, width, height int) error {
-	if w.native == nil {
-		return errDestroyed
-	}
-	if w.conn == nil {
-		return errors.New("mygo: a data drag requires native UI")
-	}
-	if activeDataDrag != nil {
-		return errDragBusy
+	if err := w.checkDataDrag(); err != nil {
+		return err
 	}
 	formats := data.Formats()
 	if len(formats) == 0 || slices.Contains(formats, platform.DragSessionFormat) {
@@ -72,10 +66,28 @@ func (w *Window) startDataDragPrepared(data transfer.Data, local any, options Dr
 		return errors.New("mygo: no supported drag operation")
 	}
 	src := &dataSource{w: w, token: randomText(), data: data.Snapshot(), local: local, done: options.Done, operations: operations}
-	activeDataDrag = src
 	req := platform.DragRequest{Data: src.data, Session: src.token, Operations: operations,
 		X: x, Y: y, Preview: pix, Width: width, Height: height,
 		HotX: options.Hotspot.X, HotY: options.Hotspot.Y, Done: src.finish}
+	w.scheduleDataDrag(src, func() { w.conn.Surface.StartDataDrag(req) })
+	return nil
+}
+
+func (w *Window) checkDataDrag() error {
+	if w.native == nil {
+		return errDestroyed
+	}
+	if w.conn == nil {
+		return errors.New("mygo: a data drag requires native UI")
+	}
+	if activeDataDrag != nil {
+		return errDragBusy
+	}
+	return nil
+}
+
+func (w *Window) scheduleDataDrag(src *dataSource, start func()) {
+	activeDataDrag = src
 	// OLE tracks in a nested event loop. Enter it after the input callback
 	// returns, so UI input and frames are never suspended halfway through.
 	postMain(func() {
@@ -86,9 +98,8 @@ func (w *Window) startDataDragPrepared(data transfer.Data, local any, options Dr
 			src.finish(transfer.Result{Canceled: true, Escaped: true, Point: cursorPoint()})
 			return
 		}
-		w.conn.Surface.StartDataDrag(req)
+		start()
 	})
-	return nil
 }
 
 func dragImage(img image.Image) ([]byte, int, int) {

@@ -256,15 +256,20 @@ func (b *Backend) runPosted() {
 
 func (b *Backend) Step() {
 	procMsgWaitForMultipleObjectsEx.Call(0, 0, 500, qsAllInput, mwmoInputAvailable)
+	dispatchPendingMessages()
+}
+
+// dispatchPendingMessages leaves WM_QUIT for the outer event loop.
+func dispatchPendingMessages() bool {
 	var m msg
 	for {
 		r, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0, pmRemove)
 		if r == 0 {
-			return
+			return true
 		}
 		if m.Message == wmQuit {
 			procPostQuitMessage.Call(m.WParam) // for the loop running outside
-			return
+			return false
 		}
 		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
 		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))

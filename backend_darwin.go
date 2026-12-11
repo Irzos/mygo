@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/internal/darwin"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/transfer"
 )
 
 func newBackend() platform.Backend { return darwin.New() }
@@ -42,3 +43,7 @@ func supportsSessionProxy() bool {
 }
 
 var openProxyStore = darwin.NewProxyDataStore
+
+func fileDragStarter(s platform.Surface) func(platform.DragRequest, []transfer.FilePromise) {
+	return darwin.FileDragStarter(s)
+}
