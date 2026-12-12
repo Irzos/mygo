@@ -341,6 +341,11 @@ func (d *dragger) target(dr *drops, p Point) (nodeID, *dropRecord) {
 	takes := func(r *dropRecord) bool { return r.takesValue(a.value) }
 	id, r := dr.at(p, takes)
 	if k, ok := a.shower.(targetKeeper); ok && id == 0 {
+		if !(Rect{0, 0, d.e.width, d.e.height}).Contains(p) {
+			if src := d.source(a.src); src != nil && src.missed != nil {
+				return 0, nil
+			}
+		}
 		if t := k.keeps(p); t != 0 {
 			if r = dr.record(t); r != nil && takes(r) {
 				return t, r
