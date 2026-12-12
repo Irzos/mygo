@@ -1099,6 +1099,34 @@ func TestSetCopyOnSelect(t *testing.T) {
 	}
 }
 
+// A program taking the mouse receives the secondary click even when
+// the terminal would paste. Shift gives the click to the terminal.
+func TestRightClickMouseTracking(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn, RightClick: RightClickPaste})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	tt := newTester(func() { show(term) }, 400, 200)
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	tt.Frame()
+	tt.SetClipboard("paste")
+	p := pt(cellCenter(term, 1, 0))
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := conn.take(term); got != "\x1b[<2;2;1M\x1b[<2;2;1m" {
+		t.Errorf("a secondary click sent %q, want a press and a release", got)
+	}
+	tt.HoldModifiers(ui.Shift)
+	tt.PressButton(p, 1, 1)
+	tt.ReleaseButton(p, 1)
+	if got := conn.take(term); got != "paste" {
+		t.Errorf("Shift and a secondary click sent %q, want paste", got)
+	}
+}
+
 // TestCopyAndPasteKeys: Windows Terminal's keys, performable Control-C
 // and -V, Control-Insert and Shift-Insert, and a secondary click that
 // copies or pastes.

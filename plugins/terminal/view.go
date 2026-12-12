@@ -366,10 +366,8 @@ type view struct {
 	opening     string
 	openingPath bool
 	// copying is the selection a release ended with Options.CopyOnSelect,
-	// and rightClick what a secondary click does, done once t.mu is
-	// released, as opening is.
+	// copied once t.mu is released, as opening is.
 	copying    string
-	rightClick RightClickAction
 	scrolled   float32 // vertical scrolling not yet a whole row
 	scrolledX  float32 // horizontal, while a program takes the mouse
 	zoomed     float32 // wheel with the zoom modifier not yet a notch
@@ -1052,12 +1050,15 @@ func (v *view) caret() ui.Rect {
 func (v *view) menu(m *ui.Menu) {
 	t := v.t
 	t.mu.Lock()
+	action := t.opts.RightClick
 	text, selected, alt := "", false, false
 	tracking := false
 	if t.term != nil {
-		text, selected = t.term.SelectionText()
-		alt = t.term.AltScreen()
 		tracking = t.term.MouseTracking() && v.c.Modifiers()&ui.Shift == 0
+		if !tracking && action == RightClickContextMenu {
+			text, selected = t.term.SelectionText()
+			alt = t.term.AltScreen()
+		}
 	}
 	t.mu.Unlock()
 	if tracking {
@@ -1067,8 +1068,8 @@ func (v *view) menu(m *ui.Menu) {
 		v.input(ptrEvent{kind: ui.PointerRelease, x: x, y: y, button: 1, mods: v.c.Modifiers()})
 		return
 	}
-	if a := t.opts.RightClick; a != RightClickContextMenu {
-		v.rightClicked(a)
+	if action != RightClickContextMenu {
+		v.rightClicked(action)
 		return
 	}
 	tx := l10n.In(v.c.Locale())
