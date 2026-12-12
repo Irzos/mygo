@@ -165,6 +165,7 @@ type Options struct {
 	// RightClick is what a secondary click does, as Ghostty's
 	// right-click-action: show the context menu when zero. A program that
 	// takes the mouse gets the click instead, unless Shift is held.
+	// SetRightClick changes it.
 	RightClick RightClickAction
 	// MiddleClickPaste pastes the clipboard on a middle-button press
 	// through the same path as the paste keys and clears the selection.
@@ -1081,6 +1082,13 @@ func (t *Terminal) zoom(z Zoom) {
 func (t *Terminal) SetCopyOnSelect(c CopyOnSelect) {
 	t.mu.Lock()
 	t.opts.CopyOnSelect = c
+	t.mu.Unlock()
+}
+
+// SetRightClick changes what a secondary click does, as Options.RightClick.
+func (t *Terminal) SetRightClick(action RightClickAction) {
+	t.mu.Lock()
+	t.opts.RightClick = action
 	t.mu.Unlock()
 }
 

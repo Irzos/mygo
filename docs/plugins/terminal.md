@@ -243,6 +243,7 @@ term, err := terminal.New(terminal.Options{
   selection, or paste when there is none, as Windows Terminal) or
   `RightClickIgnore`. Copying lets go of the selection. A program that
   takes the mouse still gets the click, unless Shift is held.
+  `SetRightClick` changes the action in a running terminal.
 - `MiddleClickPaste` pastes the clipboard on a middle-button press and
   clears the selection. It follows the same path as the paste keys, with
   `OnPaste` first and bracketed paste when the program requests it.

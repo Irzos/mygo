@@ -1099,6 +1099,46 @@ func TestSetCopyOnSelect(t *testing.T) {
 	}
 }
 
+func TestSetRightClick(t *testing.T) {
+	loadLib(t)
+	conn := newPipe()
+	term, err := New(Options{Conn: conn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("hello"))
+	tt := newTester(func() { show(term) }, 400, 200)
+	x, y := cellCenter(term, 1, 0)
+	tt.Command("selectAll")
+	tt.SetClipboard("before")
+	term.SetRightClick(RightClickIgnore)
+	tt.RightClickAt(x, y)
+	if tt.Menu() != nil || tt.Clipboard() != "before" || conn.take(term) != "" {
+		t.Error("a secondary click was not ignored")
+	}
+	term.SetRightClick(RightClickCopy)
+	tt.RightClickAt(x, y)
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("Copy copied %q, want hello", got)
+	}
+	term.SetRightClick(RightClickPaste)
+	tt.RightClickAt(x, y)
+	if got := conn.take(term); got != "hello" {
+		t.Errorf("Paste sent %q, want hello", got)
+	}
+	term.SetRightClick(RightClickContextMenu)
+	tt.SetClipboard("")
+	tt.Command("selectAll")
+	tt.RightClickAt(x, y)
+	if err := tt.ChooseMenuItem("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "hello" {
+		t.Errorf("the menu's Copy copied %q, want hello", got)
+	}
+}
+
 // A program taking the mouse receives the secondary click even when
 // the terminal would paste. Shift gives the click to the terminal.
 func TestRightClickMouseTracking(t *testing.T) {
