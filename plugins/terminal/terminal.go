@@ -615,6 +615,9 @@ type Terminal struct {
 	// find is the search, while one goes (Search).
 	find search
 
+	// hovered is the link shown by the view, guarded by mu.
+	hovered hoveredLink
+
 	// curTheme is the view's theme, for the program's questions; t.mu
 	// guards it. v is the view's state, on the main thread.
 	curTheme *Theme
