@@ -1083,6 +1083,9 @@ func (v *view) menu(m *ui.Menu) {
 	// Clear clears as ⌘K does, as Ghostty's: clearing the scrollback
 	// alone would change nothing on the screen.
 	v.menuItem(m, tx.ClearTerminal(), ActionClearScreen).Disabled(alt).OnClick(func() { v.clearScreen() })
+	if extend := t.opts.ContextMenu; extend != nil {
+		extend(m)
+	}
 }
 
 // rightClicked does what a secondary click does other than the menu.
