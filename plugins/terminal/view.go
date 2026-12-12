@@ -86,6 +86,7 @@ func View(t *Terminal) ui.Element {
 	ui.OnCleanup(func() {
 		if v.root == root {
 			v.resetPointer()
+			v.reportHover(hoveredLink{})
 		}
 		if t.draw.CompareAndSwap(draw, nil) {
 			v.stopTimers()
@@ -416,6 +417,9 @@ func (v *view) invalidate() {
 
 // resetPointer drops pointer and hover state tied to a single mounted view,
 // whose release or leave event never arrives once its element is removed.
+// It does not tell the app (reportHover): a view made again resets as its
+// component's body runs, where OnHoverLink must not, and its first update
+// reports what is hovered then.
 func (v *view) resetPointer() {
 	v.selecting, v.extending, v.ticking, v.barHeld, v.linkPress = false, false, false, false, false
 	v.reporting = false
@@ -424,7 +428,6 @@ func (v *view) resetPointer() {
 	v.t.mu.Lock()
 	v.setHover("", false, linkSpan{})
 	v.t.mu.Unlock()
-	v.reportHover(hoveredLink{})
 }
 
 // stopTimers stops what the view waits on.
@@ -639,6 +642,7 @@ func (v *view) update(now time.Time, all bool) {
 	if t.term == nil {
 		t.mu.Unlock()
 		v.resetPointer()
+		v.reportHover(hoveredLink{})
 		v.lines = v.lines[:0]
 		v.root.Repaint()
 		v.rows0.Set(0)

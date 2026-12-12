@@ -201,3 +201,40 @@ func TestHoverLinkReplacedInPlace(t *testing.T) {
 		t.Errorf("after remount OnHoverLink saw %q", links)
 	}
 }
+
+// A view made again while a link is hovered, as its place in the layout
+// changes, tells the app nothing as its body runs: OnHoverLink may write
+// a signal, which a component's body must not.
+func TestHoverLinkViewMadeAgain(t *testing.T) {
+	loadLib(t)
+	preview := ui.NewSignal("")
+	term, err := New(Options{Conn: newPipe(), OnHoverLink: func(link string, _ bool, _ ui.Rect) { preview.Set(link) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	const a = "https://example.com/a"
+	term.Feed([]byte("\r\x1b]8;;" + a + "\x1b\\edit\x1b]8;;\x1b\\"))
+	boxed := ui.NewSignal(false)
+	tt := newTester(func() {
+		ui.DynamicOn(boxed.Get, func(on bool) {
+			if on {
+				ui.Box().Style(fill).Children(func() { show(term) })
+			} else {
+				show(term)
+			}
+		})
+	}, 400, 200)
+	defer tt.Close()
+	tt.Move(cellCenter(term, 1, 0))
+	tt.HoldModifiers(ui.Cmd)
+	tt.Frame()
+	if preview.Peek() != a {
+		t.Fatalf("preview %q, want %q", preview.Peek(), a)
+	}
+	boxed.Set(true)
+	tt.Frame()
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Errorf("OnHoverLink wrote in a component's body: %q", w)
+	}
+}
