@@ -1066,7 +1066,8 @@ func (v *view) caret() ui.Rect {
 
 // menu is the terminal's context menu: none while a secondary click
 // does something else (Options.RightClick), or goes to a program that
-// takes the mouse.
+// takes the mouse. press says a secondary press opened it: a drawn menu
+// rebuilt while it shows, as for another language, only lists its items.
 func (v *view) menu(m *ui.Menu, press bool) {
 	t := v.t
 	t.mu.Lock()
