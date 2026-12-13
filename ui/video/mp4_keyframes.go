@@ -10,13 +10,7 @@ import (
 	"time"
 )
 
-// mp4Keyframes parses an MP4/QuickTime file's moov atom to extract the
-// presentation timestamps (relative to the first picture) of all video
-// keyframes without reading mdat payload bytes. Returns (nil, false) for
-// non-MP4 files, fragmented MP4s, trimmed or multi-segment edit lists, or
-// tracks without an explicit stss table so callers fall back to the
-// platform media framework.
-func mp4Keyframes(path string) ([]time.Duration, bool) {
+func mp4ReadMoov(path string) ([]byte, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
@@ -73,14 +67,85 @@ func mp4Keyframes(path string) ([]time.Duration, bool) {
 	if _, err := io.ReadFull(io.NewSectionReader(f, moovOff, moovSize), moov); err != nil {
 		return nil, false
 	}
-
-	// Fragmented MP4s store samples in moof boxes instead of moov/stbl.
 	if mp4FindBox(moov, "mvex") != nil {
+		return nil, false
+	}
+	return moov, true
+}
+
+// mp4VideoDuration reads the first video track's duration from an MP4/MOV moov
+// box, avoiding audio encoder priming padding that extends mvhd past the video
+// track. Returns (0, false) for non-MP4, fragmented, or edit-list-trimmed files.
+func mp4VideoDuration(path string) (time.Duration, bool) {
+	moov, ok := mp4ReadMoov(path)
+	if !ok {
+		return 0, false
+	}
+	var dur time.Duration
+	found := false
+	mp4WalkBoxes(moov, func(typ string, body []byte) bool {
+		if typ != "trak" {
+			return true
+		}
+		mdia := mp4FindBox(body, "mdia")
+		if mdia == nil {
+			return true
+		}
+		hdlr := mp4FindBox(mdia, "hdlr")
+		if len(hdlr) < 12 || string(hdlr[8:12]) != "vide" {
+			return true
+		}
+		if edts := mp4FindBox(body, "edts"); edts != nil {
+			if elst := mp4FindBox(edts, "elst"); elst != nil {
+				if _, simple := mp4SimpleElst(elst); !simple {
+					return false
+				}
+			}
+		}
+		mdhd := mp4FindBox(mdia, "mdhd")
+		if len(mdhd) < 4 {
+			return false
+		}
+		var ts, d uint64
+		switch mdhd[0] {
+		case 0:
+			if len(mdhd) < 20 {
+				return false
+			}
+			ts = uint64(binary.BigEndian.Uint32(mdhd[12:16]))
+			d = uint64(binary.BigEndian.Uint32(mdhd[16:20]))
+		case 1:
+			if len(mdhd) < 32 {
+				return false
+			}
+			ts = uint64(binary.BigEndian.Uint32(mdhd[20:24]))
+			d = binary.BigEndian.Uint64(mdhd[24:32])
+		default:
+			return false
+		}
+		if ts > 0 && d > 0 {
+			dur = time.Duration(float64(d) / float64(ts) * float64(time.Second))
+			found = dur > 0
+		}
+		return false
+	})
+	return dur, found
+}
+
+// mp4Keyframes parses an MP4/QuickTime file's moov atom to extract the
+// presentation timestamps (relative to the first picture) of all video
+// keyframes without reading mdat payload bytes. Returns (nil, false) for
+// non-MP4 files, fragmented MP4s, trimmed or multi-segment edit lists, or
+// tracks without an explicit stss table so callers fall back to the
+// platform media framework.
+func mp4Keyframes(path string) ([]time.Duration, bool) {
+	moov, ok := mp4ReadMoov(path)
+	if !ok {
 		return nil, false
 	}
 
 	var result []time.Duration
-	ok := false
+	ok = false
 	mp4WalkBoxes(moov, func(typ string, body []byte) bool {
 		if typ != "trak" {
 			return true

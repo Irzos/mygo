@@ -5,6 +5,7 @@ package video
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
@@ -32,6 +33,8 @@ var (
 	gstParseBinFromDescription func(desc string, ghostUnlinked bool, err *uintptr) uintptr
 	gstBinGetByName            func(bin uintptr, name string) uintptr
 	gstElementGetState         func(el uintptr, state, pending *int32, timeout uint64) int32
+	gstElementGetStaticPad     func(el uintptr, name string) uintptr
+	gstPadGetCurrentCaps       func(pad uintptr) uintptr
 	gstAppSinkTryPullPreroll   func(sink uintptr, timeout uint64) uintptr
 	gstSampleGetSegment        func(sample uintptr) uintptr
 	gstSegmentToStreamTime     func(segment uintptr, format int32, position uint64) uint64
@@ -72,6 +75,8 @@ func loadGStreamerReader() error {
 		purego.RegisterLibFunc(&gstParseBinFromDescription, gst, "gst_parse_bin_from_description")
 		purego.RegisterLibFunc(&gstBinGetByName, gst, "gst_bin_get_by_name")
 		purego.RegisterLibFunc(&gstElementGetState, gst, "gst_element_get_state")
+		purego.RegisterLibFunc(&gstElementGetStaticPad, gst, "gst_element_get_static_pad")
+		purego.RegisterLibFunc(&gstPadGetCurrentCaps, gst, "gst_pad_get_current_caps")
 		purego.RegisterLibFunc(&gstSampleGetSegment, gst, "gst_sample_get_segment")
 		purego.RegisterLibFunc(&gstSegmentToStreamTime, gst, "gst_segment_to_stream_time")
 		purego.RegisterLibFunc(&gstAppSinkTryPullPreroll, app, "gst_app_sink_try_pull_preroll")
@@ -85,6 +90,8 @@ func loadGStreamerReader() error {
 type gstReader struct {
 	path            string
 	pipe, sink, bus uintptr
+	vc              uintptr
+	alpha           bool
 	inf             readerInfo
 	// cur is the sample frame returned last, held, curPTS when it starts;
 	// next the one pulled after it, held back as it starts after the time
@@ -129,7 +136,10 @@ func newFrameReader(path string) (frameReader, error) {
 	gstVideoInfoFree(info)
 	gstMiniObjectUnref(s)
 	var dur int64
-	if gstElementQueryDuration(r.pipe, gstFormatTime, &dur) && dur > 0 {
+	if vd, ok := mp4VideoDuration(path); ok {
+		r.inf.duration = vd
+	} else if (gstElementQueryDuration(r.sink, gstFormatTime, &dur) && dur > 0) ||
+		(gstElementQueryDuration(r.pipe, gstFormatTime, &dur) && dur > 0) {
 		r.inf.duration = time.Duration(dur)
 	}
 	r.inf.rotation = r.orientation()
@@ -137,7 +147,49 @@ func newFrameReader(path string) (frameReader, error) {
 		r.close()
 		return nil, errors.New("video: no video track in " + path)
 	}
+	// Sources with an alpha channel (such as ProRes 4444 or transparent WebM)
+	// drop alpha unpremultiplied when videoconvert converts straight to NV12;
+	// decode those to BGRA and composite over black instead.
+	if r.sourceHasAlpha() {
+		r.alpha = true
+		if err := r.build(); err != nil {
+			r.close()
+			return nil, err
+		}
+		if ps := gstAppSinkTryPullPreroll(r.sink, uint64(readerWait)); ps != 0 {
+			gstMiniObjectUnref(ps)
+		}
+	}
 	return r, nil
+}
+
+func (r *gstReader) sourceHasAlpha() bool {
+	if r.vc == 0 {
+		return false
+	}
+	pad := gstElementGetStaticPad(r.vc, "sink")
+	if pad == 0 {
+		return false
+	}
+	defer gstObjectUnref(pad)
+	caps := gstPadGetCurrentCaps(pad)
+	if caps == 0 {
+		return false
+	}
+	defer gstMiniObjectUnref(caps)
+	st := gstCapsGetStructure(caps, 0)
+	if st == 0 {
+		return false
+	}
+	f := gstStructureGetString(st, "format")
+	if f == 0 {
+		return false
+	}
+	name := goString((*byte)(cptr(f)))
+	return strings.HasPrefix(name, "A444") || strings.HasPrefix(name, "A422") || strings.HasPrefix(name, "A420") ||
+		strings.HasPrefix(name, "AYUV") || strings.HasPrefix(name, "YUVA") ||
+		strings.HasPrefix(name, "RGBA") || strings.HasPrefix(name, "BGRA") ||
+		strings.HasPrefix(name, "ARGB") || strings.HasPrefix(name, "ABGR")
 }
 
 // orientation is how far the pictures turn clockwise to show upright, as
@@ -165,12 +217,16 @@ func (r *gstReader) orientation() int {
 	return 0
 }
 
-// build makes the native-size NV12 pipeline and prerolls it.
+// build makes the native-size NV12 (or BGRA for alpha sources) pipeline and prerolls it.
 func (r *gstReader) build() error {
 	r.close()
 	r.pipe = gstElementFactoryMake("playbin", "")
 	var gerr uintptr
-	bin := gstParseBinFromDescription("videoconvert ! capsfilter caps=video/x-raw,format=NV12 ! appsink name=sink sync=false max-buffers=4 drop=false enable-last-sample=false", true, &gerr)
+	fmtName := "NV12"
+	if r.alpha {
+		fmtName = "BGRA"
+	}
+	bin := gstParseBinFromDescription("videoconvert name=vc ! capsfilter caps=video/x-raw,format="+fmtName+" ! appsink name=sink sync=false max-buffers=4 drop=false enable-last-sample=false", true, &gerr)
 	if gerr != 0 {
 		gErrorFree(gerr)
 	}
@@ -178,6 +234,7 @@ func (r *gstReader) build() error {
 		return fmt.Errorf("%w: GStreamer has no playbin, videoconvert or appsink (gst-plugins-base)", ErrUnsupported)
 	}
 	r.sink = gstBinGetByName(bin, "sink")
+	r.vc = gstBinGetByName(bin, "vc")
 	// The playbin holds the bin, its video sink, from now on.
 	setProperty(r.pipe, "video-sink", gTypeObject, func(v *gValue) { gValueSetObject(v, bin) })
 	if t := gTypeFromName("GstPlayFlags"); t != 0 {
@@ -251,6 +308,10 @@ func (r *gstReader) frame(t time.Duration, dw, dh int) (*ui.YUVImage, time.Durat
 	if !moved && r.given {
 		return nil, r.curPTS, nil
 	}
+	if r.alpha {
+		img, err := sampleImageBGRA(r.cur, dw, dh)
+		return img, r.curPTS, err
+	}
 	img, err := sampleImage(r.cur, dw, dh)
 	if err != nil {
 		return nil, 0, err
@@ -323,7 +384,7 @@ func (r *gstReader) close() error {
 	if r.pipe != 0 {
 		gstElementSetState(r.pipe, gstStateNull)
 	}
-	for _, o := range []*uintptr{&r.sink, &r.bus, &r.pipe} {
+	for _, o := range []*uintptr{&r.vc, &r.sink, &r.bus, &r.pipe} {
 		if *o != 0 {
 			gstObjectUnref(*o)
 			*o = 0
@@ -405,6 +466,95 @@ func sampleImage(sample uintptr, dw, dh int) (*ui.YUVImage, error) {
 	for p, pl := range rows {
 		for y := range pl.n {
 			copy(img.Planes[p][y*img.Strides[p]:][:pl.bytes], data[offset[p]+uintptr(y*stride[p]):][:pl.bytes])
+		}
+	}
+	return img, nil
+}
+
+// sampleImageBGRA reads a straight-alpha BGRA sample, composites it over black,
+// and converts it into a full-range BT.709 NV12 YUVImage (downsampling to dw×dh
+// when smaller).
+func sampleImageBGRA(sample uintptr, dw, dh int) (*ui.YUVImage, error) {
+	buf, caps := gstSampleGetBuffer(sample), gstSampleGetCaps(sample)
+	if buf == 0 || caps == 0 {
+		return nil, errors.New("video: a picture without data")
+	}
+	info := gstVideoInfoNew()
+	defer gstVideoInfoFree(info)
+	if !gstVideoInfoFromCaps(info, caps) {
+		return nil, errors.New("video: a picture of a format not known")
+	}
+	vi := unsafe.Slice((*byte)(cptr(info)), 152)
+	w, h := int(int32(le32(vi[16:]))), int(int32(le32(vi[20:])))
+	stride := int(int32(le32(vi[104:])))
+	offset := uintptr(le64(vi[72:]))
+	if meta := gstBufferGetVideoMeta(buf); meta != 0 {
+		m := unsafe.Slice((*byte)(cptr(meta)), 96)
+		offset = uintptr(le64(m[48:]))
+		stride = int(int32(le32(m[80:])))
+	}
+	if w <= 0 || h <= 0 {
+		return nil, errors.New("video: a picture of no size")
+	}
+	if stride < w*4 {
+		stride = w * 4
+	}
+	var mi gstMapInfo
+	if !gstBufferMap(buf, &mi, gstMapRead) {
+		return nil, errors.New("video: cannot read the picture")
+	}
+	defer gstBufferUnmap(buf, &mi)
+	if offset+uintptr(stride*(h-1)+w*4) > mi.size {
+		return nil, errors.New("video: a picture smaller than its size")
+	}
+	data := unsafe.Slice((*byte)(mi.data), mi.size)[offset:]
+
+	ow, oh := w, h
+	if dw > 0 && dh > 0 && dw <= w && dh <= h && (dw < w || dh < h) {
+		ow, oh = dw, dh
+	}
+	img := newNV12(ow, oh, ui.BT709, true)
+	clamp8 := func(v float64) byte {
+		if v <= 0 {
+			return 0
+		}
+		if v >= 255 {
+			return 255
+		}
+		return byte(v + 0.5)
+	}
+	// Sample premultiplied RGB over black at source pixel corresponding to (x, y).
+	pixel := func(x, y int) (r, g, b float64) {
+		sx := x * w / ow
+		sy := y * h / oh
+		off := sy*stride + sx*4
+		a := float64(data[off+3]) / 255.0
+		return float64(data[off+2]) * a, float64(data[off+1]) * a, float64(data[off]) * a
+	}
+	for y := range oh {
+		row := img.Planes[0][y*img.Strides[0]:]
+		for x := range ow {
+			r, g, b := pixel(x, y)
+			row[x] = clamp8(0.2126*r + 0.7152*g + 0.0722*b)
+		}
+	}
+	cw, ch := (ow+1)/2, (oh+1)/2
+	for cy := range ch {
+		y0 := cy * 2
+		y1 := min(y0+1, oh-1)
+		row := img.Planes[1][cy*img.Strides[1]:]
+		for cx := range cw {
+			x0 := cx * 2
+			x1 := min(x0+1, ow-1)
+			r0, g0, b0 := pixel(x0, y0)
+			r1, g1, b1 := pixel(x1, y0)
+			r2, g2, b2 := pixel(x0, y1)
+			r3, g3, b3 := pixel(x1, y1)
+			r := (r0 + r1 + r2 + r3) * 0.25
+			g := (g0 + g1 + g2 + g3) * 0.25
+			b := (b0 + b1 + b2 + b3) * 0.25
+			row[cx*2] = clamp8(128.0 - 0.114572*r - 0.385428*g + 0.5*b)
+			row[cx*2+1] = clamp8(128.0 + 0.5*r - 0.454153*g - 0.045847*b)
 		}
 	}
 	return img, nil

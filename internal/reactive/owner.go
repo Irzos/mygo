@@ -22,6 +22,10 @@ type Owner struct {
 	// root is set on an owner made with NewRoot, which its maker
 	// disposes: an owner it was made under going does not take it.
 	root bool
+	// out and outSig hold this root's outside-value signal (outside.go),
+	// referenced weakly by out so an unclosed root goes once unreachable.
+	out    *outside
+	outSig *Signal[int]
 }
 
 // ownedThing is a memo or effect, or an owner made with NewOwner.

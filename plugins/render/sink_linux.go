@@ -142,6 +142,12 @@ var gstEncoders = map[Codec][]gstEncoder{
 		{"vavp9enc", "vavp9enc bitrate=%k key-int-max=%g", "NV12", ""},
 		{"vp9enc", "vp9enc target-bitrate=%b keyframe-max-dist=%g end-usage=vbr deadline=1 cpu-used=4 row-mt=true", "I420", ""},
 	},
+	ProRes: {
+		{"avenc_prores_ks", "avenc_prores_ks profile=hq", "I422_10LE", ""},
+	},
+	ProRes4444: {
+		{"avenc_prores_ks", "avenc_prores_ks profile=4444", "A444_10LE", ""},
+	},
 }
 
 // The encoders of the sound, by container.
@@ -249,15 +255,13 @@ type gstSink struct {
 	// its number.
 	pending uintptr
 	at      int64
+	buf     []byte // straight BGRA when spec.alpha is set
 	stop    sync.Once
 }
 
 func newVideoSink(spec videoSpec, _ drawer) (sink, error) {
 	if err := loadGStreamer(); err != nil {
 		return nil, err
-	}
-	if spec.codec == ProRes || spec.codec == ProRes4444 {
-		return nil, fmt.Errorf("render: %w: GStreamer has no %v encoder: encode it with Options{Encoder: render.FFmpeg}", errors.ErrUnsupported, spec.codec)
 	}
 	var enc *gstEncoder
 	var tried []string
@@ -382,6 +386,14 @@ func (s *gstSink) pushSound() {
 func (s *gstSink) time(n int64) int64 { return n * s.spec.den * 1_000_000_000 / s.spec.num }
 
 func (s *gstSink) frame(_ int, pix []byte) error {
+	if s.spec.alpha {
+		// GStreamer's BGRA is straight alpha.
+		if len(s.buf) < len(pix) {
+			s.buf = make([]byte, len(pix))
+		}
+		unpremultiplyBGRA(s.buf, pix)
+		pix = s.buf[:len(pix)]
+	}
 	buf := newBuffer(unsafe.Pointer(&pix[0]), len(pix), s.time(s.n), s.time(s.n+1)-s.time(s.n))
 	if err := s.flush(s.n); err != nil {
 		gstMiniObjectUnref(buf)
