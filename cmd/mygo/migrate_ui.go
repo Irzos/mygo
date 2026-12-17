@@ -83,6 +83,7 @@ func migrateUI(args []string, stdout io.Writer) error {
 			return err
 		}
 		for line := range strings.SplitSeq(string(data), "\n") {
+			line, _, _ = strings.Cut(line, "//")
 			if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "module" {
 				module = strings.Trim(fields[1], `"`)
 				break

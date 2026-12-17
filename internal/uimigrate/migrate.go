@@ -76,6 +76,13 @@ func Files(sources map[string][]byte) (map[string]Result, error) {
 // ModuleFiles also knows the exported components of packages in sources
 // by their import paths. root is the directory of the module's go.mod.
 func ModuleFiles(sources map[string][]byte, root, module string) (map[string]Result, error) {
+	if root != "" && module != "" {
+		var err error
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return nil, err
+		}
+	}
 	fs := token.NewFileSet()
 	files := map[string]*ast.File{}
 	components := map[string]*packageFacts{}
@@ -104,7 +111,7 @@ func ModuleFiles(sources map[string][]byte, root, module string) (map[string]Res
 		if alias == "" {
 			continue
 		}
-		export := module != "" && !strings.HasSuffix(name, "_test.go")
+		export := root != "" && module != "" && f.Name.Name != "main" && !strings.HasSuffix(name, "_test.go")
 		if export && facts.components == nil {
 			dir, err := filepath.Abs(filepath.Dir(name))
 			if err != nil {
@@ -114,24 +121,28 @@ func ModuleFiles(sources map[string][]byte, root, module string) (map[string]Res
 			if err != nil {
 				return nil, err
 			}
-			facts.name = f.Name.Name
-			facts.components = map[string]int{}
-			components[path.Join(module, filepath.ToSlash(rel))] = facts
+			if filepath.IsLocal(rel) {
+				facts.name = f.Name.Name
+				facts.components = map[string]int{}
+				components[path.Join(module, filepath.ToSlash(rel))] = facts
+			}
 		}
 		for _, decl := range f.Decls {
 			d, ok := decl.(*ast.FuncDecl)
 			if !ok {
 				continue
 			}
+			ctxIdx := -1
 			if i := contextParam(d.Type, alias); i >= 0 {
 				if cf, ok := newContextFunc(d.Type, i, alias); ok {
 					facts.funcs[d.Name.Name] = cf
+					ctxIdx = i
 				}
 			}
 			if r := d.Type.Results; r != nil && len(r.List) == 1 && len(r.List[0].Names) <= 1 && isElementType(r.List[0].Type, alias) {
 				facts.elements[d.Name.Name] = true
-				if export && d.Recv == nil && d.Name.IsExported() && isPlainElement(r.List[0].Type, alias) {
-					facts.components[d.Name.Name] = contextParam(d.Type, alias)
+				if export && facts.components != nil && d.Recv == nil && d.Name.IsExported() && isPlainElement(r.List[0].Type, alias) {
+					facts.components[d.Name.Name] = ctxIdx
 				}
 			}
 		}
@@ -167,7 +178,9 @@ func ModuleFiles(sources map[string][]byte, root, module string) (map[string]Res
 				if im.Name != nil {
 					local = im.Name.Name
 				}
-				m.components[local] = pkg.components
+				if local != "_" && local != "." {
+					m.components[local] = pkg.components
+				}
 			}
 		}
 		m.run()
@@ -1615,7 +1628,10 @@ func (m *migration) rewriteSelector(sel *ast.SelectorExpr) ast.Expr {
 
 func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 	fun := call.Fun
-	if ix, ok := fun.(*ast.IndexExpr); ok {
+	switch ix := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ix.X
+	case *ast.IndexListExpr:
 		fun = ix.X
 	}
 	// Drop the context, keeping its key on the element.

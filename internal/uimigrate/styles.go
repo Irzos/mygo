@@ -583,7 +583,10 @@ func (m *migration) rootName(e ast.Expr) string {
 			return ""
 		}
 		fun := call.Fun
-		if ix, ok := fun.(*ast.IndexExpr); ok {
+		switch ix := fun.(type) {
+		case *ast.IndexExpr:
+			fun = ix.X
+		case *ast.IndexListExpr:
 			fun = ix.X
 		}
 		if m.isUI(fun, "") {
