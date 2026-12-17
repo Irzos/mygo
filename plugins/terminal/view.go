@@ -794,6 +794,15 @@ func (v *view) update(now time.Time, all bool) {
 	v.shownMatches = oldMatches[:0]
 	v.reportHover(hovered)
 	if v.hover != v.shownHover {
+		// The link under a resting pointer can change without a move
+		// calling PointerCursor, as when link clicks are turned off.
+		if v.hover.on() != v.shownHover.on() {
+			cursor := v.pointerAt
+			if v.hover.on() {
+				cursor = style.CursorPointer
+			}
+			v.root.BaseStyle(style.Overflow(style.Clip), style.Cursor(cursor))
+		}
 		for _, h := range [2]linkSpan{v.shownHover, v.hover} {
 			if h.on() {
 				for y := h.row; y <= h.last; y++ {
@@ -1984,10 +1993,10 @@ func (v *view) linkRect(h linkSpan) ui.Rect {
 }
 
 // linkUnder is the link a click with mods at (x, y) opens, whether it is
-// a file path, and its cells: none without Command, or while the primary
-// button selects or the program has a press; t.mu is held.
+// a file path, and its cells. It skips disabled links, selection and
+// presses taken by the program. t.mu is held.
 func (v *view) linkUnder(mods ui.Modifiers, x, y float32) (link string, path bool, at linkSpan) {
-	if mods&ui.Cmd == 0 || v.selecting || v.reporting || v.cellW == 0 || v.overScrollbar(x, y) {
+	if mods&ui.Cmd == 0 || v.t.opts.DisableLinkClick || v.selecting || v.reporting || v.cellW == 0 || v.overScrollbar(x, y) {
 		return "", false, linkSpan{}
 	}
 	return v.linkAt(v.cellAt(x, y))

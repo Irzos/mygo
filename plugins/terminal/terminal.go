@@ -278,6 +278,10 @@ type Options struct {
 	// it, over the view.
 	OnHoverLink func(link string, path bool, at ui.Rect)
 
+	// DisableLinkClick turns off Command+click (Control+click elsewhere)
+	// and link previews. A program tracking the mouse gets the click as
+	// it would over ordinary text. SetLinkClickEnabled changes this.
+	DisableLinkClick bool
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
 	// OpenLink set, a file path printed as text (absolute, ~/, ./ or ../,
@@ -1125,6 +1129,15 @@ func (t *Terminal) SetRightClick(action RightClickAction) {
 	t.mu.Lock()
 	t.opts.RightClick = action
 	t.mu.Unlock()
+}
+
+// SetLinkClickEnabled enables or disables link clicks and previews.
+// They start enabled unless Options.DisableLinkClick is set.
+func (t *Terminal) SetLinkClickEnabled(enabled bool) {
+	t.mu.Lock()
+	t.opts.DisableLinkClick = !enabled
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // SetScrollMultiplier changes how far the wheel and the touchpad scroll,
