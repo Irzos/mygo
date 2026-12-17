@@ -574,7 +574,8 @@ func (m *migration) textRoot(e ast.Expr) bool {
 
 // rootName is the name of what a chain of calls starts with: a function
 // of ui, terminal.View, a function of the package returning an element,
-// or a context's Root; "" when it starts elsewhere.
+// or a context's Root. An imported component gives "ui.Element" so a
+// name like Text does not pick up ui.Text's rules. Other calls give "".
 func (m *migration) rootName(e ast.Expr) string {
 	for {
 		call, ok := e.(*ast.CallExpr)
@@ -590,6 +591,9 @@ func (m *migration) rootName(e ast.Expr) string {
 		}
 		if m.isTerminalView(fun) {
 			return "terminal.View"
+		}
+		if _, ok := m.component(fun); ok {
+			return "ui.Element"
 		}
 		switch f := fun.(type) {
 		case *ast.Ident:
