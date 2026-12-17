@@ -56,6 +56,13 @@ func (t *Terminal) ProgramStatuses() []ProgramStatus {
 const (
 	programPrefix      = "7501;"
 	maxProgramSequence = 4096
+	maxProgramRecords  = 256
+	maxProgramKey      = 16
+	maxProgramID       = 128
+	maxProgramDepth    = 8
+	maxProgramSegment  = 32 // also the limit for app
+	maxProgramMessage  = 2048
+	maxProgramTitle    = 192
 	programReply       = "\x1b]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\x1b\\"
 )
 
@@ -63,7 +70,8 @@ const (
 // change what a child inherits without touching the child's record.
 type programTracker struct {
 	records map[string]programRecord
-	serial  uint64
+	serial  uint64 // record updates, including identical reports
+	version uint64 // changes to the visible snapshot
 	dirty   bool
 	last    []ProgramStatus
 }
@@ -91,7 +99,7 @@ func (p *programTracker) report(body string) {
 		p.records = make(map[string]programRecord)
 	}
 	old, exists := p.records[s.ID]
-	if !exists && len(p.records) == 256 {
+	if !exists && len(p.records) == maxProgramRecords {
 		oldest := ""
 		earliest := p.serial
 		for id, r := range p.records {
@@ -115,28 +123,62 @@ func (p *programTracker) expire() {
 	}
 }
 
-// changes publishes at most once per chunk, even when several reports
-// replace each other or a record is cleared and restored.
-func (p *programTracker) changes() ([]ProgramStatus, bool) {
+// changes returns the version to notify, or zero if the chunk left the
+// same visible records. Progress updates normally keep the same IDs.
+func (p *programTracker) changes() uint64 {
 	if !p.dirty {
-		return nil, false
+		return 0
 	}
 	p.dirty = false
-	next := slices.Grow([]ProgramStatus(nil), len(p.records))
-	for id, r := range p.records {
-		s := r.ProgramStatus
-		for s.App == "" && id != "" {
-			id = id[:max(0, strings.LastIndexByte(id, '/'))]
-			s.App = p.records[id].App
+	sameIDs := len(p.records) == len(p.last)
+	if sameIDs {
+		changed := false
+		for i, old := range p.last {
+			r, ok := p.records[old.ID]
+			if !ok {
+				sameIDs = false
+				break
+			}
+			if s := p.resolve(r.ProgramStatus); s != old {
+				p.last[i] = s
+				changed = true
+			}
 		}
-		next = append(next, s)
+		if sameIDs && !changed {
+			return 0
+		}
 	}
-	slices.SortFunc(next, func(a, b ProgramStatus) int { return cmp.Compare(a.ID, b.ID) })
-	if slices.Equal(next, p.last) {
-		return nil, false
+	if !sameIDs {
+		p.last = slices.Grow([]ProgramStatus(nil), len(p.records))
+		for _, r := range p.records {
+			p.last = append(p.last, p.resolve(r.ProgramStatus))
+		}
+		slices.SortFunc(p.last, func(a, b ProgramStatus) int { return cmp.Compare(a.ID, b.ID) })
 	}
-	p.last = next
-	return slices.Clone(next), true
+	p.version++
+	return p.version
+}
+
+func (p *programTracker) resolve(s ProgramStatus) ProgramStatus {
+	for id := s.ID; s.App == "" && id != ""; {
+		id = id[:max(0, strings.LastIndexByte(id, '/'))]
+		s.App = p.records[id].App
+	}
+	return s
+}
+
+// An earlier callback in the same chunk may have called Feed and already
+// reported a newer snapshot. Never call the app with the terminal locked.
+func (t *Terminal) notifyProgramStatus(version uint64) {
+	t.mu.Lock()
+	p := t.prompt.programs
+	if version != p.version {
+		t.mu.Unlock()
+		return
+	}
+	statuses := slices.Clone(p.last)
+	t.mu.Unlock()
+	t.opts.OnProgramStatus(statuses)
 }
 
 // parseProgramStatus checks the whole report before replacing any record.
@@ -151,15 +193,15 @@ func parseProgramStatus(body string) (ProgramStatus, bool) {
 			continue
 		}
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
-		if len(key) > 16 {
+		if len(key) > maxProgramKey {
 			return s, false
 		}
 		if key == "id" && !programID(value) {
 			return s, false
 		}
-		if key == "app" && len(value) > 32 ||
-			key == "title" && len(value) > 256 ||
-			key == "msg" && len(value) > 2732 {
+		if key == "app" && len(value) > maxProgramSegment ||
+			key == "title" && len(value) > base64.StdEncoding.EncodedLen(maxProgramTitle) ||
+			key == "msg" && len(value) > base64.StdEncoding.EncodedLen(maxProgramMessage) {
 			return s, false
 		}
 		if strings.IndexFunc(value, func(r rune) bool {
@@ -179,9 +221,9 @@ func parseProgramStatus(body string) (ProgramStatus, bool) {
 		case "app":
 			s.App = value
 		case "title":
-			s.Title, ok = programText(value, 192)
+			s.Title, ok = programText(value, maxProgramTitle)
 		case "msg":
-			s.Message, ok = programText(value, 2048)
+			s.Message, ok = programText(value, maxProgramMessage)
 		}
 		if !ok {
 			return s, false
@@ -223,11 +265,11 @@ func programChar(r rune) bool {
 }
 
 func programID(id string) bool {
-	if len(id) > 128 || strings.Count(id, "/") >= 8 {
+	if len(id) > maxProgramID || strings.Count(id, "/") >= maxProgramDepth {
 		return false
 	}
 	for part := range strings.SplitSeq(id, "/") {
-		if part == "" || len(part) > 32 || strings.IndexFunc(part, func(r rune) bool { return !programChar(r) }) >= 0 {
+		if part == "" || len(part) > maxProgramSegment || strings.IndexFunc(part, func(r rune) bool { return !programChar(r) }) >= 0 {
 			return false
 		}
 	}

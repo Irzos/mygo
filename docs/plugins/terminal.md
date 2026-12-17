@@ -375,8 +375,11 @@ term, err := terminal.New(terminal.Options{
   or session end removes working and blocked jobs, keeping idle, done and
   error records. A full reset clears all records. The callback runs
   unlocked after a chunk of output or at session end if the final set
-  changed, including when it becomes empty. Without the callback the
-  terminal keeps no records and leaves queries unanswered.
+  changed, including when it becomes empty. If another callback calls
+  `Feed` and reports a newer snapshot first, the older one is skipped.
+  Calls can nest or overlap. Read `ProgramStatuses()` for the current
+  records. Without the callback the terminal keeps no records and leaves
+  queries unanswered.
 - `OpenLink` takes the links Command+click opens, on the main thread,
   and with it file paths printed as text too (`/abs/path`, `~/notes.md`,
   `./a.go`, `src/app.go:12:3`, `main.go:250`, `app.ts(12,3)`,

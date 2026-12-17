@@ -104,8 +104,17 @@ func TestProgramStatusFromFeed(t *testing.T) {
 	if calls != 3 || !slices.Equal(last, []ProgramStatus{want[0], want[3]}) {
 		t.Fatalf("clearing a subtree: %+v", last)
 	}
+	term.Feed([]byte(report7501("id=ba:state=clear") + report7501("id=ba:state=done")))
+	if calls != 3 {
+		t.Fatal("clearing and restoring a record published an unchanged snapshot")
+	}
+	term.Feed([]byte(report7501("id=ba:state=clear") + report7501("id=a:state=done")))
+	want[3].ID = "a"
+	if calls != 4 || !slices.Equal(last, []ProgramStatus{want[0], want[3]}) {
+		t.Fatalf("replacing a record with another ID: %+v", last)
+	}
 	term.Feed([]byte(report7501("state=clear")))
-	if calls != 4 || len(last) != 0 {
+	if calls != 5 || len(last) != 0 {
 		t.Fatal("missing empty snapshot")
 	}
 }
@@ -262,6 +271,11 @@ func TestProgramStatusWithShell(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("\x1b]133;C\a" + report7501("state=working")))
+	term.Feed([]byte("\x1b]133;A;" + strings.Repeat("x", 1024) + "\a"))
+	if calls != 1 || term.ShellStatus().Phase != ShellRunning ||
+		!slices.Equal(term.ProgramStatuses(), []ProgramStatus{{State: ProgramWorking}}) {
+		t.Fatalf("oversized prompt: shell %+v, programs %+v, calls %d", term.ShellStatus(), term.ProgramStatuses(), calls)
+	}
 	term.Feed([]byte(report7501("?") + "\x1b]133;D;42\a\x1b]133;A\a" + report7501("state=done") + report7501("?")))
 	if calls != 2 || !slices.Equal(term.ProgramStatuses(), []ProgramStatus{{State: ProgramDone}}) {
 		t.Fatal("prompt cleared a later report in the same chunk")
@@ -269,5 +283,29 @@ func TestProgramStatusWithShell(t *testing.T) {
 	if term.ShellStatus() != (ShellStatus{Phase: ShellIdle, ExitCode: 42, HasExitCode: true}) ||
 		strings.Count(conn.take(term), "\x1b]7501;?") != 2 {
 		t.Fatal("lost shell result or query reply at a prompt")
+	}
+}
+
+func TestProgramStatusReentrantFeed(t *testing.T) {
+	loadLib(t)
+	var term *Terminal
+	var changes [][]ProgramStatus
+	term, err := New(Options{
+		Conn: newPipe(),
+		OnShellStatus: func(s ShellStatus) {
+			if s.Phase == ShellRunning {
+				term.Feed([]byte(report7501("state=done")))
+			}
+		},
+		OnProgramStatus: func(s []ProgramStatus) { changes = append(changes, s) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("\x1b]133;C\a" + report7501("state=working")))
+	want := []ProgramStatus{{State: ProgramDone}}
+	if len(changes) != 1 || !slices.Equal(changes[0], want) || !slices.Equal(term.ProgramStatuses(), want) {
+		t.Fatalf("callbacks %+v, current %+v", changes, term.ProgramStatuses())
 	}
 }

@@ -241,6 +241,8 @@ type Options struct {
 	// programs. It receives a copy of ProgramStatuses when the final set
 	// changes after a chunk of output or at session end, empty when the
 	// last record goes away. It runs unlocked as OnShellStatus does.
+	// Calls may nest or overlap, so ProgramStatuses may already differ
+	// from the callback's snapshot.
 	OnProgramStatus func(statuses []ProgramStatus)
 	// OnResize reports changes to the columns or rows returned by Size.
 	// It runs synchronously on the main thread for a view, or in the
@@ -909,8 +911,7 @@ func (t *Terminal) write(p []byte) {
 	var title string
 	var dir string
 	var oldShell, shell ShellStatus
-	var statuses []ProgramStatus
-	var changed bool
+	var programVersion uint64
 	onDirChange := t.opts.OnDirChange
 	onShellStatus := t.opts.OnShellStatus
 	if t.term != nil {
@@ -945,7 +946,7 @@ func (t *Terminal) write(p []byte) {
 				t.in.push([]byte(programReply))
 			})
 			if t.prompt.programs != nil {
-				statuses, changed = t.prompt.programs.changes()
+				programVersion = t.prompt.programs.changes()
 			}
 			shell = t.prompt.status
 			p = p[written:]
@@ -971,8 +972,8 @@ func (t *Terminal) write(p []byte) {
 	if onShellStatus != nil && shell != oldShell {
 		onShellStatus(shell)
 	}
-	if changed {
-		t.opts.OnProgramStatus(statuses)
+	if programVersion != 0 {
+		t.notifyProgramStatus(programVersion)
 	}
 	t.redraw()
 }
@@ -1053,10 +1054,10 @@ func (t *Terminal) finish() {
 		if programs := t.prompt.programs; programs != nil {
 			t.mu.Lock()
 			programs.expire()
-			statuses, changed := programs.changes()
+			version := programs.changes()
 			t.mu.Unlock()
-			if changed {
-				t.opts.OnProgramStatus(statuses)
+			if version != 0 {
+				t.notifyProgramStatus(version)
 			}
 		}
 		close(t.done)

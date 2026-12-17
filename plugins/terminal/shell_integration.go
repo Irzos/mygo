@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -147,17 +148,24 @@ type promptTracker struct {
 // A resume that returns false leaves the command pending.
 // query answers a program status query at its position in the stream.
 func (p *promptTracker) feed(data []byte, resume func(int) bool, query func(int)) {
-	for i, b := range data {
+	for i := 0; i < len(data); i++ {
+		if p.state == 0 {
+			// Skip ordinary text up to the next escape, as win32InputMode does.
+			n := bytes.IndexByte(data[i:], 0x1b)
+			if n < 0 {
+				return
+			}
+			i += n
+			p.state = 1
+			continue
+		}
+		b := data[i]
 		if b == 0x18 || b == 0x1a { // CAN / SUB
 			p.state, p.length = 0, 0
 			p.body = p.body[:0]
 			continue
 		}
 		switch p.state {
-		case 0:
-			if b == 0x1b {
-				p.state = 1
-			}
 		case 1:
 			p.escape(b)
 		case 2:
@@ -240,14 +248,14 @@ func (p *promptTracker) finish(end int, resume func(int) bool, query func(int)) 
 	if !ok || mark == "" || len(mark) > 1 && mark[1] != ';' {
 		return
 	}
-	if mark[0] == 'A' && p.programs != nil {
-		p.programs.expire()
-	}
 	if p.length > 64 && mark[0] != 'C' && mark[0] != 'D' {
 		return // fish's C holds the whole command line after the mark
 	}
 	switch mark[0] {
 	case 'A', 'N':
+		if mark[0] == 'A' && p.programs != nil {
+			p.programs.expire()
+		}
 		p.atPrompt = true
 		if p.inCommand && (resume == nil || resume(end)) {
 			p.inCommand = false
