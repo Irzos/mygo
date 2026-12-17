@@ -35,6 +35,13 @@ on iOS / yield on Android). Unchanged children that move by whole device
 pixels during scrolling replay their painted ops translated rather than
 repainting.
 
+With `AlwaysBounce()`, a finger can pull a scroll container (vertical,
+horizontal, or both) or a virtual [list](list.md) past its ends along
+the axes it scrolls even when the content fits. The content bounces on
+iOS and stretches on Android. On systems without overscroll, the option
+has no effect and a short inner view still leaves the drag to its
+parent.
+
 The keyboard scrolls them as browsers scroll pages: the arrow keys by a
 line (40 DIPs), Page Up, Page Down, Space and Shift+Space by a page less
 a line, Home and End (and Cmd+Up and Cmd+Down on macOS) to the top and
@@ -350,7 +357,10 @@ A container's own bars:
 - `Element.KeepScrollbars(true)` shows them while the content overflows,
   pointer or not.
 
-Right to left, the vertical bar runs along the left edge.
+Right to left, the vertical bar runs along the left edge. A container
+clipped shorter than its own box, as a wide table or code block taller
+than the viewport, keeps its horizontal bar at the bottom of what shows
+of it, while dragging it still maps the whole track.
 
 A view that scrolls itself, as a code editor or a terminal does, draws
 the same bars with `ui.Scrollbar` and `Painter.Scrollbar`: the bar's box,

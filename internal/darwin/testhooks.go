@@ -21,6 +21,9 @@ import (
 // The functions in this file drive native UI the way a user would, for the
 // GUI tests in internal/e2e. They must run on the main thread.
 
+// TestAppStore reports whether the GUI tests run without private selectors.
+const TestAppStore = appStore
+
 // TestPerformMenuItem activates an item of the application menu, found by
 // the titles along its path, e.g. TestPerformMenuItem("File", "New").
 // plugins/automation's menu request chooses items with it too.
@@ -772,9 +775,9 @@ func TestBackgroundThrottlingOff(handle uintptr, webView bool) (off bool, settin
 				off = off && v == p.off
 			}
 		}
-		if respondsTo(w.web, "_windowOcclusionDetectionEnabled") {
+		if respondsTo(w.web, spiWindowOcclusionDetectionEnabled) {
 			settings++
-			off = off && !sendBool(w.web, "_windowOcclusionDetectionEnabled")
+			off = off && !sendBool(w.web, spiWindowOcclusionDetectionEnabled)
 		}
 	})
 	return off, settings
@@ -792,18 +795,18 @@ func TestMockCaptureDevices(handle uintptr) bool {
 		return false
 	}
 	prefs := send(send(w.web, "configuration"), "preferences")
-	if !respondsTo(prefs, "_setMockCaptureDevicesEnabled:") {
+	if !respondsTo(prefs, spiSetMockCaptureDevicesEnabled) {
 		return false
 	}
-	send(prefs, "_setMockCaptureDevicesEnabled:", boolArg(true))
-	if respondsTo(prefs, "_setMediaDevicesEnabled:") {
-		send(prefs, "_setMediaDevicesEnabled:", boolArg(true))
+	send(prefs, spiSetMockCaptureDevicesEnabled, boolArg(true))
+	if respondsTo(prefs, spiSetMediaDevicesEnabled) {
+		send(prefs, spiSetMediaDevicesEnabled, boolArg(true))
 	}
-	if respondsTo(prefs, "_setMockCaptureDevicesPromptEnabled:") {
-		send(prefs, "_setMockCaptureDevicesPromptEnabled:", boolArg(false))
+	if respondsTo(prefs, spiSetMockCaptureDevicesPromptEnabled) {
+		send(prefs, spiSetMockCaptureDevicesPromptEnabled, boolArg(false))
 	}
-	if respondsTo(prefs, "_setGetUserMediaRequiresFocus:") {
-		send(prefs, "_setGetUserMediaRequiresFocus:", boolArg(false))
+	if respondsTo(prefs, spiSetGetUserMediaRequiresFocus) {
+		send(prefs, spiSetGetUserMediaRequiresFocus, boolArg(false))
 	}
 	return true
 }
@@ -817,10 +820,10 @@ func TestAllowsPictureInPicture(handle uintptr) (allowed, supported bool) {
 		return false, false
 	}
 	prefs := send(send(w.web, "configuration"), "preferences")
-	if !respondsTo(prefs, "_allowsPictureInPictureMediaPlayback") {
+	if !respondsTo(prefs, spiAllowsPictureInPictureMediaPlayback) {
 		return false, false
 	}
-	return sendBool(prefs, "_allowsPictureInPictureMediaPlayback"), true
+	return sendBool(prefs, spiAllowsPictureInPictureMediaPlayback), true
 }
 
 // TestPageGestures reports whether a swipe navigates and a pinch magnifies
@@ -885,8 +888,8 @@ func TestMaterial(handle uintptr) (class string, style int, radius float64, acti
 	if layer := send(w.view, "layer"); layer != 0 {
 		radius = msgFloat(layer, sel("cornerRadius"))
 	}
-	if respondsTo(w.win, "_hasActiveAppearance") {
-		active = sendBool(w.win, "_hasActiveAppearance")
+	if respondsTo(w.win, spiHasActiveAppearance) {
+		active = sendBool(w.win, spiHasActiveAppearance)
 	}
 	return class, style, radius, active
 }
@@ -2024,4 +2027,89 @@ func TestClearStatusItemVisible(name string) {
 		send(defaults, "removeObjectForKey:", uintptr(nsString("NSStatusItem Visible "+name)))
 		send(defaults, "removeObjectForKey:", uintptr(nsString("NSStatusItem VisibleCC "+name)))
 	})
+}
+
+// TestDeferredInputContext intercepts a window's web view's inputContext
+// during mouse events so GUI tests can complete
+// -[NSTextInputContext handleEvent:completionHandler:] out of order.
+type TestDeferredInputContext struct {
+	w        *window
+	obj      id
+	hidden   bool
+	handlers []uintptr
+}
+
+var (
+	testDeferredCtxOnce sync.Once
+	testDeferredCtxs    = map[id]*TestDeferredInputContext{}
+)
+
+// TestDeferWebViewInputContext installs a deferred fake inputContext on the
+// web view of the window handle. Only left-mouse down/up/drag events are
+// deferred; other mouse events complete immediately as unhandled so stray
+// pointer movement on a runner cannot perturb the queue.
+func TestDeferWebViewInputContext(handle uintptr) *TestDeferredInputContext {
+	w := theBackend.byNSWindow[id(handle)]
+	if w == nil {
+		return nil
+	}
+	testDeferredCtxOnce.Do(func() {
+		classDef("MyGoTestE2EDeferredInputContext", "NSObject", nil, []objc.MethodDef{
+			method("handleEvent:completionHandler:", func(self id, _ objc.SEL, ev id, handler uintptr) {
+				d := testDeferredCtxs[self]
+				if d == nil {
+					callBlock(handler, 0)
+					return
+				}
+				switch sendInt(ev, "type") {
+				case 1, 2, 6: // NSEventTypeLeftMouseDown, LeftMouseUp, LeftMouseDragged
+					d.handlers = append(d.handlers, blockCopy(handler))
+				default:
+					callBlock(handler, 0)
+				}
+			}),
+		})
+	})
+	d := &TestDeferredInputContext{
+		w:   w,
+		obj: alloc("MyGoTestE2EDeferredInputContext"),
+	}
+	testDeferredCtxs[d.obj] = d
+	w.mouseOrder.testInputContext = func() id {
+		if d.hidden {
+			return 0
+		}
+		return d.obj
+	}
+	return d
+}
+
+// Pending reports how many left-mouse events have reached the deferred input context.
+func (d *TestDeferredInputContext) Pending() int { return len(d.handlers) }
+
+// Complete invokes the index-th deferred completion handler with handled.
+func (d *TestDeferredInputContext) Complete(index int, handled bool) {
+	callBlock(d.handlers[index], boolArg(handled))
+}
+
+// SetHidden makes the view's test inputContext return nil when hidden is true.
+func (d *TestDeferredInputContext) SetHidden(hidden bool) { d.hidden = hidden }
+
+// Restore removes the test inputContext and releases its resources.
+func (d *TestDeferredInputContext) Restore() {
+	if d == nil {
+		return
+	}
+	if d.w != nil {
+		d.w.mouseOrder.testInputContext = nil
+	}
+	for _, h := range d.handlers {
+		blockRelease(h)
+	}
+	d.handlers = nil
+	if d.obj != 0 {
+		delete(testDeferredCtxs, d.obj)
+		release(d.obj)
+		d.obj = 0
+	}
 }

@@ -109,8 +109,9 @@ type touchExt struct {
 	onLongPress func()
 	// drags is the way its OnPointer follows a finger (DragAxis);
 	// onPinch hears two fingers pinch (OnPinch).
-	drags   panAxes
-	onPinch func(Pinch)
+	drags        panAxes
+	alwaysBounce bool
+	onPinch      func(Pinch)
 	// refreshing and onRefresh are a pull to refresh's (PullToRefresh).
 	refreshing *Signal[bool]
 	onRefresh  func()
@@ -150,6 +151,16 @@ func (el Element) OnLongPress(fn func()) Element {
 		e := el.c.e
 		e.touchOf(id).onLongPress = fn
 		e.n(id).flags |= flagClickable
+	}
+	return el
+}
+
+// AlwaysBounce lets a finger pull a scroll container or List past its ends
+// along the axes it scrolls even when the content fits. It bounces on iOS
+// and stretches on Android. It has no effect on systems without overscroll.
+func (el Element) AlwaysBounce() Element {
+	if id := el.node(); id != 0 && overscrollKind != overscrollNone {
+		el.c.e.touchOf(id).alwaysBounce = true
 	}
 	return el
 }
@@ -767,24 +778,22 @@ func (f *fingers) overScroller(x, y float32) bool {
 }
 
 // scrollsAlong reports whether id scrolls down and across: it scrolls that
-// way and its content is larger than its box, or it has a pull to refresh.
+// way and its content overflows, or it allows a pull even when it fits.
 func (f *fingers) scrollsAlong(id nodeID) (v, h bool) {
 	e := f.e
-	n := e.n(id)
-	if n.kind == kindGroup {
+	n, xe := e.n(id), e.ext[id]
+	if n.kind == kindGroup || xe == nil {
 		return false, false
 	}
-	xe := e.ext[id]
-	if xe != nil && xe.virt != nil {
-		_, content, view := xe.virt.bar()
-		return content > view+0.5 || xe.touch != nil && xe.touch.refreshing != nil, false
+	bounce := overscrollKind != overscrollNone && xe.touch != nil && xe.touch.alwaysBounce
+	pull := bounce || xe.touch != nil && xe.touch.refreshing != nil
+	if vl := virtualList(xe); vl != nil {
+		_, content, view := vl.bar()
+		return content > view+0.5 || pull, false
 	}
 	sx, sy := e.style(id).scrolls()
-	if xe == nil || !sx && !sy {
-		return false, false
-	}
-	v = sy && (xe.contentH > n.h+0.5 || xe.touch != nil && xe.touch.refreshing != nil)
-	h = sx && xe.contentW > n.w+0.5
+	v = sy && (xe.contentH > n.h+0.5 || pull)
+	h = sx && (xe.contentW > n.w+0.5 || bounce)
 	return v, h
 }
 
@@ -942,10 +951,17 @@ func (f *fingers) dragsPress(axis panAxes) bool {
 // inside it scrolls that way: but for content at its start that the
 // finger moves toward (toward > 0), which hands the finger on, as a
 // sheet's list scrolled to its top lets a finger going down drag the
-// sheet.
+// sheet. When what the finger pressed already moved away from x, y within
+// the slop (as a divider or column edge), start from it instead; keep
+// pressHit while it stays inside e.pressed so an intermediate scroll
+// container is not skipped.
 func (f *fingers) dragAlong(x, y float32, axis panAxes, toward float32) nodeID {
 	e := f.e
-	for id := e.pressHit(Point{x, y}); id != 0; id = e.n(id).parent {
+	start := e.pressHit(Point{x, y})
+	if e.pressed != 0 && !e.within(start, e.pressed) {
+		start = e.pressed
+	}
+	for id := start; id != 0; id = e.n(id).parent {
 		if e.disabledIn(id, 0) {
 			return 0
 		}
@@ -996,11 +1012,11 @@ func (f *fingers) atStart(id nodeID, axis panAxes) bool {
 	if xe == nil {
 		return true
 	}
-	if xe.virt != nil {
+	if vl := virtualList(xe); vl != nil {
 		if axis == panX {
 			return true
 		}
-		off, _, _ := xe.virt.bar()
+		off, _, _ := vl.bar()
 		return off <= 0
 	}
 	if axis == panX {
@@ -1141,12 +1157,12 @@ func (f *fingers) panAxis(id nodeID, axis int, d float32, momentum bool) bool {
 	}
 	xe := e.x(id)
 	went := float32(0)
-	if xe.virt != nil {
+	if vl := virtualList(xe); vl != nil {
 		if axis == 1 {
-			off, _, _ := xe.virt.bar()
+			off, _, _ := vl.bar()
 			fn := xe.onScroll
 			e.handle(func() { fn(0, d) })
-			off2, _, _ := xe.virt.bar()
+			off2, _, _ := vl.bar()
 			went = float32(off2 - off)
 		}
 	} else {
@@ -1664,8 +1680,8 @@ func (f *fingers) edgeSwipeRTL() bool {
 // one or right to left the right, where the content goes back: the page
 // shown follows the finger, over the page before, where a Router's pages
 // slide (router_swipe.go); the finger goes back as it lifts past half the
-// window or quickly. A Router shown as the system's stack leaves it to
-// the system's own.
+// window or quickly. A Router can leave the edge to the page
+// (DisableEdgeSwipe) or to the system (SystemStack).
 func (f *fingers) startEdgeSwipe(dx float32) bool {
 	t, e := &f.t, f.e
 	if overscrollKind != overscrollBounce || !e.takesKey(KeyBack) {
@@ -1679,7 +1695,7 @@ func (f *fingers) startEdgeSwipe(dx float32) bool {
 	} else if t.x0 > edgeReach || dx <= 0 {
 		return false
 	}
-	if f.back != nil && f.back.stackMoves() {
+	if f.back != nil && f.back.skipEdgeSwipe() {
 		return false
 	}
 	if t.waiting {
@@ -1767,7 +1783,7 @@ func (f *fingers) tellTitleScroll() {
 		if !v {
 			continue
 		}
-		if xe := e.ext[id]; xe != nil && xe.virt != nil {
+		if xe := e.ext[id]; xe != nil && virtualList(xe) != nil {
 			o, _, _ := xe.virt.bar()
 			off = float64(o)
 		} else {
@@ -1794,7 +1810,7 @@ func (f *fingers) scrollToTop() {
 			continue
 		}
 		var off float32
-		if xe := e.ext[id]; xe != nil && xe.virt != nil {
+		if xe := e.ext[id]; xe != nil && virtualList(xe) != nil {
 			o, _, _ := xe.virt.bar()
 			off = float32(o)
 		} else {
