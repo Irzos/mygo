@@ -1286,15 +1286,13 @@ func TestRightClickMouseTracking(t *testing.T) {
 	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
 	tt.Frame()
 	tt.SetClipboard("paste")
-	p := pt(cellCenter(term, 1, 0))
-	tt.PressButton(p, 1, 1)
-	tt.ReleaseButton(p, 1)
+	x, y := cellCenter(term, 1, 0)
+	tt.RightClickAt(x, y)
 	if got := conn.take(term); got != "\x1b[<2;2;1M\x1b[<2;2;1m" {
 		t.Errorf("a secondary click sent %q, want a press and a release", got)
 	}
 	tt.HoldModifiers(ui.Shift)
-	tt.PressButton(p, 1, 1)
-	tt.ReleaseButton(p, 1)
+	tt.RightClickAt(x, y)
 	if got := conn.take(term); got != "paste" {
 		t.Errorf("Shift and a secondary click sent %q, want paste", got)
 	}
