@@ -5,7 +5,6 @@ package windows
 import (
 	"encoding/binary"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -70,8 +69,8 @@ func newFileDragData(r platform.DragRequest, source *oleDragSource, files []plat
 
 	staged := make([]stagedFilePromise, len(files))
 	d.onRelease = func() {
-		for i := range staged {
-			staged[i].remove()
+		for _, file := range files {
+			file.Release()
 		}
 	}
 	// QueryGetData passes a nil medium. It can ask about FileContents
@@ -101,7 +100,7 @@ func newFileDragData(r platform.DragRequest, source *oleDragSource, files []plat
 				return dvFormatEtc, true
 			}
 			file := &staged[f.Index]
-			if !file.stage(files[f.Index], source, wake) {
+			if !file.stage(files[f.Index], source, wake) || files[f.Index].Canceled() {
 				return eFail, true
 			}
 			if file.err != nil {
@@ -136,11 +135,14 @@ func newFileDragData(r platform.DragRequest, source *oleDragSource, files []plat
 func (file *stagedFilePromise) stage(p platform.FilePromise, source *oleDragSource, wake func()) bool {
 	if file.ready == nil {
 		file.ready = make(chan struct{})
-		go func() {
-			file.path, file.err = p.Stage("")
+		if err := p.StageForStream(func(path string, err error) {
+			file.path, file.err = path, err
 			close(file.ready)
 			wake()
-		}()
+		}); err != nil {
+			file.err = err
+			close(file.ready)
+		}
 	}
 	for !source.canceled {
 		select {
@@ -155,27 +157,6 @@ func (file *stagedFilePromise) stage(p platform.FilePromise, source *oleDragSour
 		}
 	}
 	return false
-}
-
-func (file *stagedFilePromise) remove() {
-	if file.ready == nil {
-		return
-	}
-	remove := func() {
-		if file.path != "" {
-			os.Remove(file.path)
-		}
-	}
-	select {
-	case <-file.ready:
-		remove()
-	default:
-		// Quit or cancellation can release the object while Write is running.
-		go func() {
-			<-file.ready
-			remove()
-		}()
-	}
 }
 
 func openFilePromiseStream(openStream *syscall.LazyProc, data uintptr, path string, medium *stgMedium) error {

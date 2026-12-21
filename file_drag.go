@@ -11,7 +11,16 @@ import (
 	"github.com/egoist/mygo/transfer"
 )
 
-var fileStaging *platform.FileStaging
+// FileDragOptions configures a drag of files generated on demand.
+type FileDragOptions struct {
+	DragOptions
+	// OnRelease runs once on the main thread after Done, when no more
+	// writes can start and every Write has returned. The destination
+	// may have requested only some files. It is safe to free resources
+	// shared by the writers here. A Write still blocked at shutdown
+	// can prevent delivery before the application exits.
+	OnRelease func()
+}
 
 // StartFileDrag offers regular files to Finder or Explorer from the current
 // pointer gesture in a native UI window. It supports copying to other apps.
@@ -19,11 +28,11 @@ var fileStaging *platform.FileStaging
 // [errors.ErrUnsupported].
 //
 // Like [Window.StartDataDrag], it is safe from any goroutine. An immediate
-// error starts no drag and skips options.Done. Done reports the end of the
+// error starts no drag and skips both callbacks. Done reports the end of the
 // gesture on the main thread. The destination can request files afterwards.
 // Cancel ctx to stop this drag and its downloads, even after Done. A
 // canceled or failed drag and application shutdown also cancel the writes.
-func StartFileDrag(ctx context.Context, w *Window, files []transfer.FilePromise, options DragOptions) error {
+func StartFileDrag(ctx context.Context, w *Window, files []transfer.FilePromise, options FileDragOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -54,14 +63,11 @@ func StartFileDrag(ctx context.Context, w *Window, files []transfer.FilePromise,
 		if start == nil {
 			return platform.ErrUnsupported
 		}
-		if fileStaging == nil {
-			fileStaging = &platform.FileStaging{}
-			App.OnQuit(fileStaging.Stop)
-		}
-		ctx, cancel := context.WithCancel(ctx)
+		batch := platform.NewFileStaging(ctx)
+		off := App.OnQuit(batch.Stop)
 		offer := make([]platform.FilePromise, len(files))
 		for i, file := range files {
-			offer[i] = fileStaging.Promise(ctx, file)
+			offer[i] = batch.Promise(file)
 		}
 		src := &dataSource{w: w, operations: transfer.Copy}
 		stop := context.AfterFunc(ctx, func() {
@@ -74,11 +80,18 @@ func StartFileDrag(ctx context.Context, w *Window, files []transfer.FilePromise,
 		src.done = func(r transfer.Result) {
 			stop()
 			if r.Operation == transfer.None {
-				cancel()
+				batch.Cancel()
 			}
 			if options.Done != nil {
 				options.Done(r)
 			}
+			onRelease := options.OnRelease
+			batch.Finish(func() {
+				if onRelease != nil {
+					postMain(onRelease)
+				}
+				off()
+			})
 		}
 		req := platform.DragRequest{
 			Operations: transfer.Copy, X: -1, Y: -1,

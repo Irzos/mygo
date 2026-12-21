@@ -33,7 +33,9 @@ func macFilePromiseClass() id {
 		}),
 		method("filePromiseProvider:writePromiseToURL:completionHandler:", writeMacFilePromise),
 		method("dealloc", func(self id, _ objc.SEL) {
-			macFilePromises.Delete(self)
+			if value, ok := macFilePromises.LoadAndDelete(self); ok {
+				value.(platform.FilePromise).Release()
+			}
 			sendSuper(self, filePromiseDelegateClass, sel("dealloc"))
 		}),
 	})
@@ -86,7 +88,9 @@ func writeMacFilePromise(self id, _ objc.SEL, _ id, url id, handler uintptr) {
 	file := value.(platform.FilePromise)
 	reply := blockCopy(handler)
 	retain(url)
+	retain(self) // keep this provider available until the asynchronous reply
 	go withPool(func() {
+		defer release(self)
 		defer release(url)
 		defer blockRelease(reply)
 		replyFilePromise(reply, fulfillMacFilePromise(url, file))

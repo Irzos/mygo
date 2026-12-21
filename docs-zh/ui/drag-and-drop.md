@@ -149,7 +149,7 @@ row.DragData(data, transfer.DragOptions{
 
 要拖出需要下载或生成的文件，可以在指针移动超过拖动阈值后调用
 [`mygo.StartFileDrag`](../data-transfer.md#拖到-finder-或资源管理器)。
-Finder 和资源管理器会在放下后请求文件内容。
+Finder 和资源管理器会在放下后请求文件内容。请在 `FileDragOptions.OnRelease` 中释放下载资源。
 
 `Result.Operation` 是目标的最终效果。`Canceled` 表示没有发生放下；`Escaped` 区分用户取消的拖动（Escape、`CancelDataDrag` 或关闭窗口）与在没有目标处松开的拖动；`Point` 是拖动结束的位置，使用 `Screen.CursorScreenPoint` 的屏幕坐标。MyGo 从不删除文件；只有在移动成功后才移除应用的记录，并要考虑会自行移动文件的文件管理器。
 

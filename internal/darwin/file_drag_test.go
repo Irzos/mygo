@@ -25,13 +25,13 @@ func TestFulfillMacFilePromise(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "文件.txt")
 	failed := errors.New("download failed")
-	var staging platform.FileStaging
+	staging := platform.NewFileStaging(t.Context())
 	file := transfer.FilePromise{Name: "文件.txt", Write: func(_ context.Context, w io.Writer) error {
 		_, _ = io.WriteString(w, "part")
 		return failed
 	}}
 	write := func() (err error) {
-		withPool(func() { err = fulfillMacFilePromise(fileURL(path), staging.Promise(t.Context(), file)) })
+		withPool(func() { err = fulfillMacFilePromise(fileURL(path), staging.Promise(file)) })
 		return err
 	}
 	if err := write(); !errors.Is(err, failed) {
@@ -60,7 +60,7 @@ func TestMacFilePromiseMetadataAndWrite(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var writes atomic.Int32
-	var staging platform.FileStaging
+	staging := platform.NewFileStaging(t.Context())
 	file := transfer.FilePromise{Name: "文件.txt", Write: func(_ context.Context, w io.Writer) error {
 		writes.Add(1)
 		_, err := io.WriteString(w, "payload")
@@ -70,7 +70,9 @@ func TestMacFilePromiseMetadataAndWrite(t *testing.T) {
 	replies := make(chan error, 1)
 	var provider id
 	// Finder keeps the provider beyond the drag session's autorelease pool.
-	withPool(func() { provider = retain(newMacFilePromise(staging.Promise(t.Context(), file))) })
+	withPool(func() { provider = retain(newMacFilePromise(staging.Promise(file))) })
+	released := make(chan struct{})
+	staging.Finish(func() { close(released) })
 	withPool(func() {
 		defer release(provider)
 		if provider == 0 {
@@ -97,6 +99,7 @@ func TestMacFilePromiseMetadataAndWrite(t *testing.T) {
 	if err := wait.For(t, "the file promise completion", replies); err != nil {
 		t.Fatal(err)
 	}
+	wait.For(t, "provider deallocation after the reply", released)
 	if data, err := os.ReadFile(path); err != nil || string(data) != "payload" || writes.Load() != 1 {
 		t.Fatalf("published file = %q, %v, %d writes", data, err, writes.Load())
 	}

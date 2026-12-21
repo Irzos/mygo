@@ -263,7 +263,8 @@ use `DragData` so the movement threshold applies.
 For downloads or generated files, call
 [`mygo.StartFileDrag`](../data-transfer.md#promised-files-in-finder-and-explorer)
 after the movement threshold. Finder and Explorer request the promised file
-contents after the drop.
+contents after the drop. Keep download resources available until
+`FileDragOptions.OnRelease` runs.
 
 `Result.Operation` is the destination's final effect. `Canceled` means no
 drop occurred; `Escaped` distinguishes a drag the user canceled (Escape,

@@ -55,7 +55,7 @@ func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc
     ctx, cancel := context.WithCancel(context.Background())
     err := mygo.StartFileDrag(ctx, win, []transfer.FilePromise{
         {Name: name, Size: size, Write: download},
-    }, mygo.DragOptions{})
+    }, mygo.FileDragOptions{OnRelease: cancel})
     if err != nil {
         cancel()
         return nil, err
@@ -70,24 +70,29 @@ files. Leave `LocalOperations` unset. On other platforms, check
 
 Hovering and canceling before a drop leave the writers idle. Each
 `Write` runs on a goroutine when the destination asks for the file.
-Different files can be requested concurrently. `DragOptions.Done`
-reports the end of the gesture on the main thread. The destination
-may request files later, so keep the download resources available
-and report transfer errors from `Write`.
+Different files can be requested concurrently. Use the two callbacks in
+`mygo.FileDragOptions` to manage the gesture and the download separately.
+
+- Set `DragOptions.Done` to update the UI when the gesture ends. A successful
+  drop can precede the first request for data. Report download errors from
+  `Write`, including errors that occur after `Done`.
+- Use `OnRelease` to free resources shared by the batch. It runs once on
+  the main thread after `Done`, when no more writes can start and every
+  `Write` has returned. The destination can skip files or request the same
+  file again. Release tells you when the source is finished, even if the
+  destination never saved a file.
+
+An immediate error skips both callbacks. The example calls `cancel` on
+that path and in `OnRelease`. Keep the returned function with the job to
+cancel the whole batch early, even after a drop. `win.CancelDataDrag()`
+only cancels an active gesture and its writes.
 
 Give `download` the signature `func(context.Context, io.Writer) error`.
 Pass its context to the network request. For a blocking read, arrange
 to interrupt it on cancellation, for example by closing a connection
-dedicated to the download.
-
-Keep the returned `cancel` function with the download job. Call it to
-stop the whole batch, even after a drop. Call it when the job ends to
-release resources. Calling it in a successful `Done` can cut off a later
-request. `win.CancelDataDrag()`
-affects only the active gesture. Canceling the gesture also cancels its
-writes. On normal app quit MyGo cancels outstanding writes and waits
-for partial files to be removed. A provider that ignores cancellation
-can keep running until it returns or the process exits.
+dedicated to the download. On normal quit MyGo cancels the writes and
+waits for partial file cleanup. A writer still blocked at shutdown can
+prevent `OnRelease` from running before exit.
 
 ## Clipboard discovery and reading
 

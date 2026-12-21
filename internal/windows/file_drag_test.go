@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/transfer"
 )
 
@@ -59,8 +60,8 @@ func TestFilePromiseRendersOnlyAfterRelease(t *testing.T) {
 	source := &oleDragSource{}
 	var writes atomic.Int32
 	var staged string
-	var staging platform.FileStaging
-	file := staging.Promise(t.Context(), transfer.FilePromise{
+	staging := platform.NewFileStaging(wait.Context(t))
+	file := staging.Promise(transfer.FilePromise{
 		Name: "test.txt", Write: func(_ context.Context, w io.Writer) error {
 			writes.Add(1)
 			staged = w.(*os.File).Name()
@@ -143,5 +144,70 @@ func TestFilePromiseRendersOnlyAfterRelease(t *testing.T) {
 	}
 	if writes.Load() != 1 {
 		t.Fatalf("rendered %d times", writes.Load())
+	}
+}
+
+// The outer GetData must pump the posted callback. Its nested GetData
+// shares the pending write and gets its own stream.
+func TestFilePromiseReentrantGetData(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	b := New()
+	b.appHwnd = createWindow(0, appClass, "", wsOverlapped, 0, 0, 0, 0, 0)
+	if b.appHwnd == 0 {
+		t.Fatal("cannot create message window")
+	}
+	defer procDestroyWindow.Call(b.appHwnd)
+	old := theBackend
+	theBackend = b
+	defer func() { theBackend = old }()
+	batch := platform.NewFileStaging(wait.Context(t))
+	defer batch.Stop()
+	var writes atomic.Int32
+	gate := make(chan struct{})
+	file := batch.Promise(transfer.FilePromise{Name: "reentrant.txt", Write: func(ctx context.Context, w io.Writer) error {
+		writes.Add(1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		_, err := io.WriteString(w, "payload")
+		return err
+	}})
+	data, err := newFileDragData(platform.DragRequest{}, &oleDragSource{dropped: true}, []platform.FilePromise{file}, b.Wake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release(data)
+	f := formatEtc{Format: uint16(registerClipboardFormat("FileContents")), Aspect: dvaspectContent, Index: 0, Tymed: tymedStream}
+	get := func(m *stgMedium) uintptr {
+		return comCall(data, dataGetData, uintptr(unsafe.Pointer(&f)), uintptr(unsafe.Pointer(m)))
+	}
+	var inner, outer stgMedium
+	b.post(func() {
+		b.post(func() { close(gate) })
+		if hr := get(&inner); hr != sOK {
+			t.Error(hresultError("nested GetData", hr))
+		}
+	})
+	if hr := get(&outer); hr != sOK {
+		t.Fatal(hresultError("outer GetData", hr))
+	}
+	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&outer)))
+	if inner.Handle == 0 {
+		t.Fatal("nested GetData did not return a stream")
+	}
+	defer procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&inner)))
+	if writes.Load() != 1 || inner.Handle == outer.Handle {
+		t.Fatalf("writes=%d, streams=%x/%x", writes.Load(), inner.Handle, outer.Handle)
+	}
+	for _, stream := range []uintptr{inner.Handle, outer.Handle} {
+		if got, err := readDragStream(stream); err != nil || string(got) != "payload" {
+			t.Errorf("contents=%q, %v", got, err)
+		}
 	}
 }
