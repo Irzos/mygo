@@ -471,8 +471,10 @@ type Renderer struct {
 	pipelines gpu.Pipelines
 	held      bool
 	// shownOnce tells that a frame was presented, the first of which
-	// waited until the GPU had drawn it (awaitFirst).
+	// waited until the GPU had drawn it (awaitFirst), and shownAt when the
+	// last one presented, which tells a frame following a rest (afterRest).
 	shownOnce bool
+	shownAt   time.Time
 	part      gpu.Part
 	params    presentParameters
 	redrew    redrawn
@@ -1064,6 +1066,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	}
 	r.afterAside, r.asideDone = r.asideDone, ""
 	resized := r.swapChain != 0 && (s.Width != r.w || s.Height != r.h)
+	started := r.cost.start // drawFrame consumes it.
 	drawn, err := r.drawFrame(s)
 	r.recovering = r.uncapped && !r.resizing && r.gaveUp
 	if err == errAside {
@@ -1093,6 +1096,7 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	// none of them waiting in Present long (uncapped.go).
 	sync := uintptr(1)
 	if resized || r.presentsUncapped() {
+		r.cost.deadline = time.Time{}
 		sync = 0
 	} else if r.uncapped {
 		if err := r.present(0); err != nil {
@@ -1102,20 +1106,31 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		return nil
 	} else if r.presentLater != nil {
 		r.cost.read(r.ctx)
-		if r.cost.fits() && r.lat.ready() {
-			// It shows at the next composition, and the next frame builds
-			// after that (latency.go).
+		if r.cost.fits() && r.lat.ready() && !r.afterRest() {
+			// A frame following a rest still presents with sync interval 1.
+			// Presented with sync interval 0, the GPU may wait for the buffer
+			// before it draws; that wait is pacing, not frame cost, so only
+			// the time after the frame's first draw counts (latency.go,
+			// countAfterFirst).
+			r.cost.countAfterFirst()
 			if err := r.present(0); err != nil {
 				return err
 			}
-			r.waitComposed()
+			r.paceNext(started)
 			return nil
 		}
+		r.cost.deadline = time.Time{}
 		if !r.lat.ready() {
 			// The screen has no room for the frame yet: it presents once it
 			// has, while the main thread does something else, and the GPU
 			// draws it.
 			ctxCall(r.ctx, ctxFlush)
+			// Drawn while the screen had no room, the GPU may wait for the
+			// buffer before it draws; that wait is pacing, not frame cost
+			// (latency.go, countAfterFirst), and counted it would keep frames
+			// that fit from ever building once the screen has room.
+			// presentPending presents it with sync interval 0 as well.
+			r.cost.countAfterFirst()
 			r.pending = true
 			r.lat.waitThen(r.presentLater)
 			return nil
@@ -1461,6 +1476,9 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 				ctxCall(ctx, ctxRSSetScissorRects, 1, uintptr(unsafe.Pointer(&sc)))
 			}
 			ctxCall(ctx, ctxDrawInstanced, 4, uintptr(bt.Count), 0, uintptr(bt.Start))
+			if rtv == r.rtv {
+				r.cost.firstDraw(ctx)
+			}
 		}
 	}
 	if shaders {
@@ -1740,6 +1758,9 @@ func (r *Renderer) readBackdrop(bk scene.Backdrop) {
 	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
 	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
 	ctxCall(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
+	if r.drawing == r.rtv {
+		r.cost.firstDraw(ctx)
+	}
 	free(&back)
 	ctxCall(ctx, ctxOMSetBlendState, 0, 0, 0xffffffff)
 	ctxCall(ctx, ctxIASetInputLayout, 0)
@@ -1859,12 +1880,20 @@ func (r *Renderer) SetPost(post func(func())) {
 // presentPending presents the frame drawn while the screen had no room
 // for it, waiting for room when called before the thread waiting for
 // it is done.
+//
+// It presents with sync interval 0: the frame waited for room on the
+// latency object already, so it shows at the next composition. With
+// interval 1 Present waits for a vertical blank after that room came, a
+// refresh the screen shows nothing new in, and the object signals again
+// only a refresh after that: frames drawn as fast as the main thread can
+// went two refreshes apart and never got back to building once the screen
+// has room.
 func (r *Renderer) presentPending() {
 	if !r.pending {
 		return
 	}
 	r.pending = false
-	if err := r.present(1); err != nil && r.failed == nil {
+	if err := r.present(0); err != nil && r.failed == nil {
 		r.failed = err // the next frame finds it
 	}
 	if r.cost.fits() {
@@ -1888,10 +1917,12 @@ func (r *Renderer) woke() {
 // awaitRefresh returns once the display's next refresh shows; tests
 // replace it. DwmFlush may return at once when DWM has nothing to
 // compose, or wait until it next has, so the wait lasts at least
-// least and at most most.
+// least and at most most. A zero upper bound asks for the timer alone.
 var awaitRefresh = func(least, most time.Duration) {
 	start := time.Now()
-	awaitComposed(most)
+	if most != 0 {
+		awaitComposed(most)
+	}
 	if d := least - time.Since(start); d > 0 {
 		sleepFor(d)
 	}
@@ -1912,13 +1943,9 @@ func (r *Renderer) waitShown() {
 	awaitRefresh(0, 2*r.cost.refreshPeriod())
 }
 
-// minRefresh and maxRefresh bound awaitRefresh's wait: a 60 Hz refresh's
-// period, as frames that show nothing new need come no faster, and a few
-// of them, so that an animation goes on when DWM composes nothing.
-const (
-	minRefresh = time.Second / 60
-	maxRefresh = 4 * minRefresh
-)
+// minRefresh is the default 60 Hz refresh period when the display's rate
+// is not known (latency.go).
+const minRefresh = time.Second / 60
 
 // waitRefresh has the frame following one that changed nothing, which
 // presents nothing to wait for, wait for the display's next refresh as a
@@ -1926,7 +1953,23 @@ const (
 // otherwise frames that change nothing, as an animation's moving less than
 // a pixel, follow each other as fast as the main thread draws them.
 func (r *Renderer) waitRefresh() {
-	r.awaitDisplay(minRefresh, maxRefresh)
+	r.cost.deadline = time.Time{}
+	p := r.cost.refreshPeriod()
+	r.awaitDisplay(p/2, 4*p)
+}
+
+// paceNext gives a frame taking at least 45% of a refresh the rest of the
+// period to wait, instead of waiting for DWM and missing the next composition.
+// Ready and refreshed still require room on the swap chain. Lighter frames
+// wait for composition to sample input as late as possible.
+func (r *Renderer) paceNext(start time.Time) {
+	if start.IsZero() || r.lat.handle == 0 || r.cost.period == 0 || r.cost.estimate < r.cost.pacingThreshold() {
+		r.waitComposed()
+		return
+	}
+	if left := time.Until(r.cost.nextStart(start)); left > 0 {
+		r.awaitDisplay(left, 0)
+	}
 }
 
 // SkipFrame tells that a frame the display paces changed nothing, and was
@@ -1943,11 +1986,26 @@ func (r *Renderer) SkipFrame() {
 	r.waitRefresh()
 }
 
+// afterRest reports whether the display went without a frame since the last
+// one presented, this frame coming more than two refreshes after it: the
+// first frame of a drag after the window sat idle, or one after the main
+// thread stalled. Presented with sync interval 0, such a frame shows a
+// refresh late: the window manager composed nothing meanwhile, so the flip
+// waits for its next composition, and every frame built after that one
+// comes late too, missing the composition after it, two refreshes or more
+// apart for as long as it goes on. Presented with sync interval 1, it takes
+// the display's next vertical blank, and the frames after it build and
+// present on the display's pace again (Render).
+func (r *Renderer) afterRest() bool {
+	return !r.shownAt.IsZero() && time.Since(r.shownAt) > 2*r.cost.refreshPeriod()
+}
+
 // waitComposed has the frame following one presented with sync interval 0 wait
 // for the composition that shows it (Ready): at least half a refresh, in case
 // DWM has nothing to compose and returns at once, whatever the display's rate,
 // and at most two, so that a composition missed never stops an animation.
 func (r *Renderer) waitComposed() {
+	r.cost.deadline = time.Time{}
 	period := r.cost.refreshPeriod()
 	r.awaitDisplay(period/2, 2*period)
 }
@@ -2090,6 +2148,7 @@ func (r *Renderer) show(sync uintptr) error {
 	if failed(hr) {
 		return fmt.Errorf("d3d11: present failed: %#x", uint32(hr))
 	}
+	r.shownAt = time.Now()
 	// A frame presented while the window shows nowhere, as the first of a
 	// window made hidden, may not be what the window shows once it does:
 	// the next frame draws whole.

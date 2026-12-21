@@ -99,8 +99,8 @@ func TestToolbarOverflow(t *testing.T) {
 		t.Errorf("the overflow button ends at %v, past the toolbar's %v", end, bar.X+bar.W)
 	}
 	// Assistive technology reads none of the controls hidden.
-	accessNode(t, tt.Access(), platform.RoleToolbar, "Tools")
-	for _, n := range tt.Access().Nodes {
+	accessNode(t, tt.accessTree(), platform.RoleToolbar, "Tools")
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Send" {
 			t.Errorf("assistive technology reads Send, hidden")
 		}

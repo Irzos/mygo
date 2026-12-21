@@ -129,7 +129,19 @@ type window struct {
 	placement        platform.WebViewPlacement
 	pageAt           [2]float32
 	pageScale        [2]float32
-	corners          uintptr
+	// band is where the page of a web view with ScrollToContainer taller
+	// than tallestPage shows from, in pixels, as it last told; bandKept
+	// tells that bandScript keeps it at bandAsked, banding that it was
+	// asked and has not answered, bandWorld is the world bandScript told
+	// from, in the page shown, and bandGen counts the pages it told from,
+	// to drop an answer of the page before.
+	band      float32
+	bandAsked float32
+	banding   bool
+	bandKept  bool
+	bandWorld int
+	bandGen   int
+	corners   uintptr
 	// effect fades the page itself, where the placement says it does not
 	// show whole, which the clip visual's sub-tree is composed by.
 	effect         uintptr
@@ -201,6 +213,21 @@ type window struct {
 	// flyout for another app's window, which draws the window inactive
 	// though the flyout still shows (keepsActive).
 	flyoutLeft bool
+
+	// fileChooserIntercept is whether Page.OnFileChooser wants CDP file
+	// chooser interception on this page; fileChooserActive is what was
+	// last acknowledged by WebView2, fileChooserSubscribed whether
+	// Page.fileChooserOpened has a receiver, fileChooserInFlight whether
+	// a CDP toggle is currently in flight, fileChooserWaiters callbacks
+	// waiting for the toggle to settle, and fileChooserGen counts
+	// navigations and choosers so a deferred dialog does not write into a
+	// stale document or superseded request.
+	fileChooserIntercept  bool
+	fileChooserActive     bool
+	fileChooserSubscribed bool
+	fileChooserInFlight   bool
+	fileChooserWaiters    []func()
+	fileChooserGen        uint64
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {

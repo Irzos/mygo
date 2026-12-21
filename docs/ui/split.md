@@ -83,6 +83,15 @@ methods to configure how the panes share space:
   ui.Split(sidebarWidth, filesPane, editorPane).Collapsed(sidebarHidden).Style(s.Width(s.Fill), s.Height(s.Fill))
   ```
 
+- `Handle(v)` makes the band the divider is dragged by `v` DIPs thick,
+  centered on it (6 by default, or the gap when that is thicker), as an
+  app whose users find a thin divider hard to catch wants. The panes keep
+  their room.
+
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Handle(12)
+  ```
+
 Keep the size signal in your app's state and save it to restore the
 layout on the next launch. The pointer shows a resize cursor over the
 divider, and Left/Right (or Up/Down) move it in 10 DIP steps while it

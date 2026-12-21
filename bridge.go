@@ -53,7 +53,7 @@ func ipcConfig() *bridge.IPC {
 	if !fetchIPC() {
 		return nil
 	}
-	schemes := Protocol.schemes()
+	schemes := appSchemes()
 	slices.Sort(schemes)
 	return &bridge.IPC{Schemes: schemes, Path: bridge.IPCPath, Origin: frontendScheme + "://localhost"}
 }

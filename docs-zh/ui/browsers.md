@@ -66,7 +66,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" .
 
 ## 体积
 
-浏览器构建不显示网页，因此会排除 `mygo` 包中为网页准备的代码：IPC、自定义协议及其 HTTP 实现、TypeScript 生成器、更新器，以及这些功能引入的 JSON 和加密代码。相关 API 仍然保留，但不执行操作：`Bind` 不绑定任何内容，事件不发送给任何页面，`Updater.Check` 返回 `ErrUpdatesDisabled`。只有使用 `net/http` 类型的 `Protocol.Handle`、`HandleFunc` 和 `FileServer` 不提供，因此调用这些 API 的代码需限于桌面构建（`//go:build !js`）。`mygo build` 为生产构建设置的 `mygo_noinspector` 标签还会排除原生 UI 的检查器。为浏览器构建不会给桌面二进制文件增加任何内容：浏览器后端只编入 `js/wasm` 构建。
+浏览器构建不显示网页，因此会排除 `mygo` 包中为网页准备的代码：IPC、自定义协议及其 HTTP 实现、TypeScript 生成器、更新器，以及这些功能引入的 JSON 和加密代码。相关 API 仍然保留，但不执行操作：`Bind` 不绑定任何内容，事件不发送给任何页面，`Updater.Check` 返回 `ErrUpdatesDisabled`。`protocol` 包的处理器不为任何页面提供服务。`mygo build` 为生产构建设置的 `mygo_noinspector` 标签还会排除原生 UI 的检查器。为浏览器构建不会给桌面二进制文件增加任何内容：浏览器后端只编入 `js/wasm` 构建。
 
 ## 内部实现
 

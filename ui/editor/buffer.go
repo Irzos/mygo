@@ -54,8 +54,11 @@ type Buffer struct {
 	redo     []transaction
 	// open counts the Transact calls running, which group edits into
 	// openTx.
-	open     int
-	openTx   *transaction
+	open   int
+	openTx *transaction
+	// openName is what NameStep named the step of the open Transact,
+	// which its first edit makes.
+	openName string
 	lastEdit time.Time
 	// ends are the line endings of text, and savedEnds of saved.
 	ends, savedEnds lineEnds
@@ -136,6 +139,9 @@ type transaction struct {
 	selBefore any
 	selAfter  any
 	kind      editKind
+	// name says what the step did, for an Edit menu's "Undo Typing"
+	// (NameStep, the editor's own names), "" for none.
+	name string
 	// before and beforeEnds are the text and line ending codes a
 	// composition's step found, which a cancelled one leaves as it
 	// found them (dropCompose), kept while it composes: the step lets
@@ -412,11 +418,65 @@ func (b *Buffer) Transact(fn func()) {
 		b.mu.Lock()
 		b.open--
 		if b.open == 0 {
-			b.openTx = nil
+			b.openTx, b.openName = nil, ""
 		}
 		b.mu.Unlock()
 	}()
 	fn()
+}
+
+// NameStep names the step of undo being made, as an Edit menu shows it:
+// "Undo " + UndoName(), as NSUndoManager's action names do. Called in
+// Transact's fn, it names the step that fn's edits make, before or after
+// them; outside, the last step made, as after an Edit. The editors name
+// the steps they make themselves, in the app's language (Typing, Paste,
+// Move Lines, …); an app names its own.
+//
+//	buf.Transact(func() {
+//		buf.NameStep("Rename Symbol")
+//		buf.Edit(edits...)
+//	})
+func (b *Buffer) NameStep(name string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case b.open > 0:
+		b.openName = name
+		if b.openTx != nil {
+			b.openTx.name = name
+		}
+	case len(b.undo) > 0:
+		b.undo[len(b.undo)-1].name = name
+	}
+}
+
+// UndoName and RedoName return the name of the step Undo and Redo would
+// take (NameStep), "" when there is none or it has no name.
+func (b *Buffer) UndoName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n := len(b.undo); n > 0 {
+		return b.undo[n-1].name
+	}
+	return ""
+}
+
+func (b *Buffer) RedoName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n := len(b.redo); n > 0 {
+		return b.redo[n-1].name
+	}
+	return ""
+}
+
+// nameLast names the last step, made by an editor's edit as name, unless
+// it has a name already: an app's (NameStep), or the first edit's of a
+// step that went on; b.mu is held.
+func (b *Buffer) nameLast(name string) {
+	if n := len(b.undo); n > 0 && b.undo[n-1].name == "" {
+		b.undo[n-1].name = name
+	}
 }
 
 // CanUndo and CanRedo report whether Undo and Redo have a step to take.
@@ -600,6 +660,9 @@ func (b *Buffer) editEnds(edits []Edit, codes []string, kind editKind, owner, se
 			b.undo[n-1].settle()
 		}
 		tx := transaction{edits: [][]Edit{back}, ends: [][]string{backEnds}, owner: owner, selBefore: selBefore, kind: kind}
+		if b.open > 0 {
+			tx.name = b.openName
+		}
 		if kind == editCompose {
 			tx.before, tx.beforeEnds, tx.composing = before, beforeEnds.codes, true
 		}

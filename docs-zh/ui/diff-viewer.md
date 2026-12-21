@@ -202,9 +202,9 @@ if err := os.WriteFile("notes.patch", []byte(p.Format()), 0o644); err != nil {
 辅助技术把每一侧看作一个文本框（`"Old text"` 和 `"New text"`），把分栏的分隔条看作 `RoleSplitter`（`"Divider"`），并把每个可见的行看作一个独立的无障碍节点，以行号描述：新增的行为 `ui.RoleInsertion`，删除的行为 `ui.RoleDeletion`，未更改的行为 `ui.RoleText`。分隔条和差异块的操作按钮以窗口的语言命名：
 
 ```go
-for _, a := range tt.Access().Nodes {
+for _, a := range tt.AccessAll() {
 	if a.Role == ui.RoleInsertion {
-		fmt.Println("added:", a.Description, a.Label)
+		fmt.Println("added:", a.Description, a.Name)
 	}
 }
 ```

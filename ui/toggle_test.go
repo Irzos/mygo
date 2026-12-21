@@ -71,7 +71,7 @@ func TestRadioGroupArrowsChoose(t *testing.T) {
 	if got := tabs(tt, 0, 1, labels...); got[0] != "After" {
 		t.Errorf("Tab went to %q", got[0])
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	g := accessNode(t, acc, platform.RoleRadioGroup, "Size")
 	n := 0
 	for _, x := range acc.Nodes {
@@ -213,7 +213,7 @@ func TestToggle(t *testing.T) {
 	if !bold.Peek() || !tt.Checked("Bold") {
 		t.Fatalf("a click: bold %v", bold.Peek())
 	}
-	n := accessNode(t, tt.Access(), platform.RoleToggleButton, "Bold")
+	n := accessNode(t, tt.accessTree(), platform.RoleToggleButton, "Bold")
 	if n.States&platform.AccessChecked == 0 {
 		t.Errorf("pressed, it reads %+v", n)
 	}
@@ -278,8 +278,8 @@ func TestToggleGroupIsOneTabStop(t *testing.T) {
 	if st := e.styles.get(e.n(id).base); st.Checked == nil || st.Checked.Background != resolved(choiceLooksOf().segment).Checked.Background {
 		t.Errorf("a toggle in a group looks %+v", st)
 	}
-	g := accessNode(t, tt.Access(), platform.RoleGroup, "Style")
-	if b := accessNode(t, tt.Access(), platform.RoleToggleButton, "B"); tt.Access().Nodes[b.Parent].ID != g.ID {
+	g := accessNode(t, tt.accessTree(), platform.RoleGroup, "Style")
+	if b := accessNode(t, tt.accessTree(), platform.RoleToggleButton, "B"); tt.accessTree().Nodes[b.Parent].ID != g.ID {
 		t.Error("the toggle is not in its group")
 	}
 }
@@ -328,7 +328,7 @@ func TestToggleGroupInToolbar(t *testing.T) {
 			Button("After")
 		})
 	}, 500, 200)
-	acc := tt.Access()
+	acc := tt.accessTree()
 	tb := accessNode(t, acc, platform.RoleToolbar, "Format")
 	b := accessNode(t, acc, platform.RoleToggleButton, "Bold")
 	if b.States&platform.AccessChecked == 0 {
@@ -363,7 +363,7 @@ func TestCheckboxGroup(t *testing.T) {
 		t.Fatalf("a click on the group: %v %v", mail.Peek(), calendar.Peek())
 	}
 	tt.Click("Mail")
-	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "Notifications"); n.States&platform.AccessMixed == 0 || n.States&platform.AccessChecked != 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleCheckBox, "Notifications"); n.States&platform.AccessMixed == 0 || n.States&platform.AccessChecked != 0 {
 		t.Fatalf("with one of two: %+v", n)
 	}
 	// Mixed, a click checks them all; all, it checks none.
@@ -375,7 +375,7 @@ func TestCheckboxGroup(t *testing.T) {
 	if mail.Peek() || calendar.Peek() {
 		t.Errorf("Space with all checked: %v %v", mail.Peek(), calendar.Peek())
 	}
-	accessNode(t, tt.Access(), platform.RoleGroup, "Notifications")
+	accessNode(t, tt.accessTree(), platform.RoleGroup, "Notifications")
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("untracked reads: %v", u)
 	}
@@ -401,7 +401,7 @@ func TestCheckboxGroupFollowsRowsAddedLater(t *testing.T) {
 	}
 	rows.Set(3)
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "Letters"); n.States&platform.AccessMixed == 0 || n.States&platform.AccessChecked != 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleCheckBox, "Letters"); n.States&platform.AccessMixed == 0 || n.States&platform.AccessChecked != 0 {
 		t.Fatalf("two of three checked: %+v", n)
 	}
 	tt.Click("Letters")
@@ -438,7 +438,7 @@ func TestNestedCheckboxGroupFollowsRowsAddedLater(t *testing.T) {
 	}
 	more.Set(true)
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "All"); n.States&platform.AccessMixed == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleCheckBox, "All"); n.States&platform.AccessMixed == 0 {
 		t.Fatalf("with one of two checked, the outer group: %+v", n)
 	}
 	tt.Click("All")
@@ -478,7 +478,7 @@ func TestToggleBases(t *testing.T) {
 	if !on.Peek() || radio.Peek() != "b" {
 		t.Fatalf("clicks: toggle %v, radio %q", on.Peek(), radio.Peek())
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	for label, role := range map[string]platform.AccessRole{"toggle": platform.RoleToggleButton, "b": platform.RoleRadio, "a": platform.RoleRadio} {
 		n := accessNode(t, acc, role, label)
 		if got, want := n.States&platform.AccessChecked != 0, label != "a"; got != want {
@@ -502,7 +502,7 @@ func TestCheckboxState(t *testing.T) {
 	if c := center(); c != inkRGBA {
 		t.Errorf("mixed: the middle of the box %v, want the dash %v", c, inkRGBA)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleCheckBox, "Select all"); n.States&platform.AccessMixed == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleCheckBox, "Select all"); n.States&platform.AccessMixed == 0 {
 		t.Errorf("mixed: %+v", n)
 	}
 	tt.Click("Select all")

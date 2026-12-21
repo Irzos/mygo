@@ -207,6 +207,17 @@ type DiffState struct {
 	oldActive  bool
 	prepared   diffPrepared
 	wrapBounds [2]diffWrapBounds
+	// Reusable scratch slices for prepare(), cloned in setSide only on change.
+	prepHide   [2][]lineSpan
+	prepSep    [2][]block
+	prepBlks   [2][]block
+	prepLate   [2][]block
+	prepMerged [2][]block
+	// placingSizes carries both split sides' target dimensions while
+	// diffPlacer.Place places them so placing() never lays out a side
+	// against the other side's stale width from the previous frame.
+	placingSizes [2][2]float32
+	placingBoth  bool
 	// blocksV counts the blocks prepare made, and built is the geometry
 	// the separators and buttons were built for, which a frame changing
 	// it builds again (diffGeom).

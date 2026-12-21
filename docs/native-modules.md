@@ -294,7 +294,10 @@ Swift and runs in a `Task`. Canceling the context cancels the task, so
 cancellable await, such as `Task.sleep`, throws `CancellationError`, which
 Go gets as `ctx.Err()`. A deadline of the context cancels the task when it
 passes. The context is not a parameter of the implementation: cancellation
-is all it carries there. A method without a context is synchronous and
+is all it carries there. Go returns `ctx.Err()` as the context is done,
+without waiting for the task; an object the task returns anyway, as one
+that opened a device before it saw the cancellation, is closed then.
+A method without a context is synchronous and
 runs on the calling goroutine's thread, or on the main thread with
 `//mygo:mainthread`: keep those quick, as the view and handlers call them
 on the main thread.

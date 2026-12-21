@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -57,10 +58,16 @@ func TestViewLinks(t *testing.T) {
 		t.Errorf("opened %q", got)
 	}
 	var clicked []string
-	o := &Options{OnLink: func(url string) { clicked = append(clicked, url) }}
-	tt = ui.NewTester(func() { View(src, o) }, 600, 300)
+	o := &Options{OnLink: func(url string) bool {
+		clicked = append(clicked, url)
+		return url == "https://example.com"
+	}}
+	tt = ui.NewTester(func() { View(src+"\n[custom](https://example.com)", o) }, 600, 300)
+	clickText(t, tt, "a link b", "link")
 	clickText(t, tt, "c bad d", "bad")
-	if !slices.Equal(clicked, []string{"javascript:x"}) || len(tt.OpenedURLs()) > 0 {
+	clickText(t, tt, "custom", "custom")
+	if !slices.Equal(clicked, []string{"https://go.dev", "javascript:x", "https://example.com"}) ||
+		!slices.Equal(tt.OpenedURLs(), []string{"https://go.dev"}) {
 		t.Errorf("OnLink got %q, opened %q", clicked, tt.OpenedURLs())
 	}
 }
@@ -77,7 +84,7 @@ func TestViewFootnoteDefinedTwice(t *testing.T) {
 
 // accessNamed returns the node of the tree of role named name.
 func accessNamed(tt *ui.Tester, role platform.AccessRole, name string) (platform.AccessNode, bool) {
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		if n.Role == role && n.Label == name {
 			return n, true
 		}
@@ -659,7 +666,7 @@ func TestRevealedAtOnce(t *testing.T) {
 
 func checkBoxes(tt *ui.Tester) []platform.AccessNode {
 	var boxes []platform.AccessNode
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		if n.Role == ui.RoleCheckBox {
 			boxes = append(boxes, n)
 		}
@@ -765,7 +772,10 @@ func TestViewCodeLink(t *testing.T) {
 			}
 			return "", false
 		},
-		OnLink: func(url string) { opened = append(opened, url) },
+		OnLink: func(url string) bool {
+			opened = append(opened, url)
+			return true
+		},
 	}
 	tt := ui.NewTester(func() { View("See `main.go` and `x`.", o) }, 500, 100)
 	clickText(t, tt, "See main.go and x.", "main.go")
@@ -873,5 +883,47 @@ func TestImagesKeepTheirAspectRatio(t *testing.T) {
 	s, ok := accessNamed(tt, ui.RoleImage, "small")
 	if !ok || s.Bounds.W != 40 || s.Bounds.H != 30 {
 		t.Errorf("the small image is %+v (%v), want 40×30", s.Bounds, ok)
+	}
+}
+
+func TestStreamTableCellEdit(t *testing.T) {
+	// The cell keys stay the same across a replacement of the same length.
+	const head = "| Name | Status |\n| --- | --- |\n"
+	text := ui.NewSignal(head + "| api | slow |\n")
+	tt := ui.NewTester(func() { Stream(text, false, &Options{Reveal: &Reveal{Unit: AtOnce}}) }, 600, 240)
+	tt.Frame()
+	text.Set(head + "| api | fast |\n")
+	tt.Frame()
+	if !tt.HasText("fast") || tt.HasText("slow") {
+		t.Fatalf("after editing the cell: %q", tt.Texts())
+	}
+	if _, ok := accessNamed(tt, ui.RoleCell, "fast"); !ok {
+		t.Error("updated cell missing from the accessibility tree")
+	}
+}
+
+func TestStreamTableOffscreenRows(t *testing.T) {
+	// Widening a column resizes all the rows. Rows outside the scroll
+	// view still paint their horizontal rules, but their cells and text
+	// should not all paint. Allow a row and its group per row, plus
+	// one more per row as headroom for the visible cells and view.
+	const rows = 300
+	src := "| Name | Status |\n| --- | --- |\n" + strings.Repeat("| api | up |\n", rows)
+	text := ui.NewSignal(src)
+	opts := &Options{Reveal: &Reveal{Unit: AtOnce}}
+	tt := ui.NewTester(func() {
+		ui.Column().Style(scroller).Children(func() { Stream(text, false, opts) })
+	}, 600, 240)
+	tt.Frame()
+	before := tt.Stats()
+	text.Set(src + "| new service with a longer name | ready |\n")
+	tt.Frame()
+	if got := tt.Stats().Painted - before.Painted; got >= 3*rows {
+		t.Errorf("painted %d nodes for %d rows in a short viewport", got, rows)
+	}
+	tt.Scroll(ui.Point{X: 100, Y: 100}, 0, 30000)
+	tt.Frame()
+	if r, ok := tt.Find("ready"); !ok || r.Y < 0 || r.Y >= 240 {
+		t.Errorf("last cell after scrolling: %v, found %v", r, ok)
 	}
 }

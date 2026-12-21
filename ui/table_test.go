@@ -36,7 +36,7 @@ func tableOf(cols []TableColumn, names []string, w float32, opts func(tb *TableE
 // head returns the box of a column's header.
 func head(t *testing.T, tt *Tester, title string) Rect {
 	t.Helper()
-	b := accessNode(t, tt.Access(), RoleColumnHeader, title).Bounds
+	b := accessNode(t, tt.accessTree(), RoleColumnHeader, title).Bounds
 	return Rect{float32(b.X), float32(b.Y), float32(b.W), float32(b.H)}
 }
 
@@ -116,7 +116,7 @@ func TestTableReorder(t *testing.T) {
 	}
 	// Assistive technology reads them in their new order.
 	var order []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == RoleColumnHeader {
 			order = append(order, n.Label)
 		}
@@ -503,7 +503,7 @@ func TestTableVirtualColumnsNeedsWidths(t *testing.T) {
 func TestTableVirtualColumnsAccess(t *testing.T) {
 	tt, _ := wideTable(60, 100, 0, true, nil)
 	tt.Scroll(Point{250, 150}, 3000, 0)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if table := accessNode(t, tree, RoleTable, "Sheet"); table.ColCount != 60 {
 		t.Errorf("the table says %d columns, want all 60", table.ColCount)
 	}
@@ -659,7 +659,7 @@ func TestTableSortableHeaderByKeyboard(t *testing.T) {
 	if sort.Peek() != (SortOrder{Column: "Name", Descending: true}) {
 		t.Errorf("Space on Name: %+v", sort.Peek())
 	}
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if n := accessNode(t, tree, RoleColumnHeader, "Kind"); n.States&platform.AccessFocusable != 0 {
 		t.Error("Kind, which does not sort, takes the focus")
 	}
@@ -815,5 +815,32 @@ func TestTableResizeTouchInDraggable(t *testing.T) {
 	tt.FingerUp(Point{from.X + 30, from.Y})
 	if w := layout.Peek().Widths["Kind"]; w != 130 || off.Peek() != (Point{}) {
 		t.Errorf("Kind %v, row %v, want 130 and the row still", w, off.Peek())
+	}
+}
+
+func TestTableFlexColumnsWithUnequalMinWidths(t *testing.T) {
+	cols := []TableColumn{
+		{ID: "name", Title: "Name", Width: 112, Fixed: true, Frozen: true},
+		{ID: "cpu", Title: "CPU", MinWidth: 68, Align: style.End},
+		{ID: "memory", Title: "Memory", MinWidth: 92, Align: style.End},
+		{ID: "network", Title: "Network", MinWidth: 92, Align: style.End},
+	}
+	tt, _ := tableOf(cols, []string{"App"}, 376, nil)
+	for _, want := range []struct {
+		title string
+		minW  float32
+	}{
+		{"Name", 112},
+		{"CPU", 68},
+		{"Memory", 92},
+		{"Network", 92},
+	} {
+		r, ok := tt.Find(want.title)
+		if !ok {
+			t.Fatalf("missing column header %q", want.title)
+		}
+		if r.W < want.minW {
+			t.Errorf("header %q width = %v, want >= %v (rect=%+v)", want.title, r.W, want.minW, r)
+		}
 	}
 }

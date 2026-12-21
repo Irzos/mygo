@@ -2,6 +2,7 @@ package editor
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -73,6 +74,29 @@ func mergeSels(sels []sel) []sel {
 		out = append(out, s)
 	}
 	return out
+}
+
+// selectionsIn narrows the ordered selections to those meeting [a, z],
+// including its edges. A lone selection is left to the caller's checks.
+func selectionsIn(sels []sel, a, z int) []sel {
+	if len(sels) <= 1 {
+		return sels
+	}
+	i := sort.Search(len(sels), func(i int) bool { return sels[i].end() >= a })
+	sels = sels[i:]
+	j := sort.Search(len(sels), func(i int) bool { return sels[i].start() > z })
+	return sels[:j]
+}
+
+// selectionHeadsIn narrows multiple ordered selections to heads in [a, z].
+func selectionHeadsIn(sels []sel, a, z int) []sel {
+	if len(sels) <= 1 {
+		return sels
+	}
+	i := sort.Search(len(sels), func(i int) bool { return sels[i].head >= a })
+	sels = sels[i:]
+	j := sort.Search(len(sels), func(i int) bool { return sels[i].head > z })
+	return sels[:j]
 }
 
 // newest returns the index of the newest selection.

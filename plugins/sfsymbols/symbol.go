@@ -24,6 +24,7 @@ type symbol struct {
 	fill     bool
 	natural  bool
 	fallback *ui.SVG
+	font     string // the theme's, for the baseline
 }
 
 // Symbol shows the SF Symbol named name, as SwiftUI's
@@ -36,16 +37,21 @@ type symbol struct {
 //
 // Where the system has no symbol of that name, on another OS or a macOS
 // without it, it draws its Fallback, or nothing, at the same size.
+//
+// In a row aligned by baselines (s.Align(s.Baseline)) it sits on the
+// text's baseline as SwiftUI's symbols do, its middle halfway up the
+// capital letters of the theme's font at its size.
 func Symbol(name string) SymbolElement {
 	c := ui.Current()
-	s := &symbol{name: name, color: style.Palette.Text}
-	size := c.Theme().FontSize
+	t := c.Theme()
+	s := &symbol{name: name, color: style.Palette.Text, font: t.Font}
+	size := t.FontSize
 	if size <= 0 {
 		size = 13
 	}
-	e := ui.Box().BaseStyle(box(size)).Role(ui.RoleImage).Label(name)
+	e := ui.Box().Role(ui.RoleImage).Label(name)
 	e.Draw(s.paint)
-	return SymbolElement{Element: e, s: s}
+	return SymbolElement{Element: e, s: s}.Size(size)
 }
 
 // box is the style of a symbol size DIPs square.
@@ -57,6 +63,12 @@ func box(size float32) style.Attr {
 // whose sizes it would replace.
 func (e SymbolElement) Size(size float32) SymbolElement {
 	e.Element.BaseStyle(box(size))
+	if e.s != nil {
+		// The symbol's ink is centered in its box: the box's middle goes
+		// halfway up the capitals, as SwiftUI places a symbol in text.
+		capHeight := ui.Font{Family: e.s.font, Size: size}.Metrics().CapHeight
+		e.Element.Baseline((size + capHeight) / 2)
+	}
 	return e
 }
 

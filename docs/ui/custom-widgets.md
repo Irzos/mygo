@@ -156,8 +156,10 @@ input methods (IME):
 ## Accessibility and input
 
 Give custom widgets a [`Role`](accessibility.md#roles), a `Label`, and
-`Checked`/`Disabled` states, or attach `Element.Access` and
-`Element.AccessChildren` for richer descriptions. Handle input with
+`Checked`/`Disabled` states, the states and ranges of
+[their own](accessibility.md), and, for one that keeps its own text or
+draws parts with no element, `Element.AccessText` and
+`Element.AccessChildren` ([custom descriptions](accessibility.md#custom-descriptions)). Handle input with
 `Focusable`, `OnClick`, `OnPointer`, `OnPointerMove`, `OnKey`, `OnKeyUp`,
 `OnScroll`, `OnHover` and `OnFocus` (see [Input](input.md)).
 

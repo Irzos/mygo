@@ -70,7 +70,7 @@ func TestAtlasPutClearsPadding(t *testing.T) {
 }
 
 func TestAtlasRepackAndGrow(t *testing.T) {
-	a := NewAtlas(1, 32, 32)
+	a := NewAtlas(1, 64, 64)
 	var rects []image.Rectangle
 	for i := range 6 {
 		w, h := 4+i, 6-i/2
@@ -104,14 +104,24 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 			}
 		}
 	}
-	gen := a.Generation()
-	pos, ok := a.Repack(kept)
-	if !ok || a.Generation() == gen {
-		t.Fatalf("Repack: %v, generation %d", ok, a.Generation())
+	var pos []image.Point
+	for _, side := range []int{64, 32} {
+		gen := a.Generation()
+		var ok bool
+		pos, ok = a.Repack(kept, side, side)
+		if !ok || a.Generation() == gen || a.W != side || a.H != side || cap(a.Pix) != side*side {
+			t.Fatalf("Repack: %v, generation %d, %d×%d, %d bytes", ok, a.Generation(), a.W, a.H, cap(a.Pix))
+		}
+		check("repacked", pos)
+		for i, p := range pos {
+			kept[i] = kept[i].Add(p.Sub(kept[i].Min))
+		}
 	}
-	check("repacked", pos)
-	if _, ok := a.Repack([]image.Rectangle{image.Rect(0, 0, 40, 4)}); ok {
-		t.Error("Repack placed a rectangle wider than the atlas")
+	if _, y, ok := a.AllocTransient(4, 4); !ok || y+4 >= a.H {
+		t.Errorf("transient shelf after shrinking at %d, ok %v", y, ok)
+	}
+	if _, ok := a.Repack(kept, 8, 8); ok {
+		t.Error("Repack placed a rectangle wider than the smaller atlas")
 	}
 	check("after a failed repack", pos)
 	if !a.Grow() || a.W != 64 || a.H != 64 {

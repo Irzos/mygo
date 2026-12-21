@@ -102,6 +102,13 @@ const (
 	CallReleasePictureInPicture  = 96
 	CallTogglePictureInPicture   = 97
 	CallPictureInPictureRestored = 98
+	CallSetAppBadge              = 99
+	CallNewDataStore             = 100
+	CallCloseDataStore           = 101
+	CallListCookies              = 102
+	CallSetCookie                = 103
+	CallDeleteCookie             = 104
+	CallClearSiteData            = 105
 )
 
 // Numbers of events.
@@ -148,33 +155,35 @@ const (
 	EventMessageBoxResult        = 40
 	EventFilesResult             = 41
 	EventNotifyDone              = 42
-	EventNotificationClicked     = 43
-	EventFrame                   = 44
-	EventSurfaceChanged          = 45
-	EventSurfaceDestroyed        = 46
-	EventTouch                   = 47
-	EventScroll                  = 48
-	EventKey                     = 49
-	EventTextReplace             = 50
-	EventTextMark                = 51
-	EventTextUnmark              = 52
-	EventTextDelete              = 53
-	EventTextSelect              = 54
-	EventTextCommand             = 55
-	EventTextState               = 56
-	EventTextRange               = 57
-	EventTextBounds              = 58
-	EventTextIndexAt             = 59
-	EventTextInputEnded          = 60
-	EventAccessibilityTree       = 61
-	EventAccessibilityAction     = 62
-	EventSheetDismissed          = 63
-	EventSheetDetent             = 64
-	EventScrollsAt               = 65
-	EventPictureInPictureChanged = 66
-	EventPictureInPictureRestore = 67
-	EventOpenShare               = 68
-	EventStackPopAttempt         = 69
+	EventSecretResult            = 43
+	EventNotificationClicked     = 44
+	EventFrame                   = 45
+	EventSurfaceChanged          = 46
+	EventSurfaceDestroyed        = 47
+	EventTouch                   = 48
+	EventScroll                  = 49
+	EventKey                     = 50
+	EventTextReplace             = 51
+	EventTextMark                = 52
+	EventTextUnmark              = 53
+	EventTextDelete              = 54
+	EventTextSelect              = 55
+	EventTextCommand             = 56
+	EventTextState               = 57
+	EventTextRange               = 58
+	EventTextBounds              = 59
+	EventTextIndexAt             = 60
+	EventTextInputEnded          = 61
+	EventAccessibilityTree       = 62
+	EventAccessibilityAction     = 63
+	EventSheetDismissed          = 64
+	EventSheetDetent             = 65
+	EventScrollsAt               = 66
+	EventPictureInPictureChanged = 67
+	EventPictureInPictureRestore = 68
+	EventOpenShare               = 69
+	EventStackPopAttempt         = 70
+	EventSiteDataDone            = 71
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -337,7 +346,7 @@ func (m *Log) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*Log) Wait() bool { return false }
 
-// CreateWindow is the screen's content: a web view, or a surface for native UI.
+// CreateWindow is the screen's content: a web view, in the data store Store (NewDataStore; 0 for the default one), or a surface for native UI.
 type CreateWindow struct {
 	ID                     int
 	Surface                bool
@@ -358,6 +367,7 @@ type CreateWindow struct {
 	Parent                 int
 	ViewType               string
 	ViewArgs               string
+	Store                  int
 }
 
 func (m *CreateWindow) Encode(w *Writer) {
@@ -381,6 +391,7 @@ func (m *CreateWindow) Encode(w *Writer) {
 	w.Int(m.Parent)
 	w.String(m.ViewType)
 	w.String(m.ViewArgs)
+	w.Int(m.Store)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1022,36 +1033,49 @@ func (m *OpenURLReply) Decode(r *Reader) {
 	m.OK = r.Bool()
 }
 
+// SecretGet is the secret, or Pending when reading it asks the user (Prompt the reason): SecretResult answers Req then; Code: 1 canceled, 2 invalidated, 3 unsupported.
 type SecretGet struct {
 	Service string
 	Account string
+	Req     int
+	Prompt  string
 }
 
 func (m *SecretGet) Encode(w *Writer) {
 	w.Uvarint(CallSecretGet)
 	w.String(m.Service)
 	w.String(m.Account)
+	w.Int(m.Req)
+	w.String(m.Prompt)
 }
 
 // Wait reports whether the caller waits for the host to run it.
 func (*SecretGet) Wait() bool { return true }
 
 type SecretGetReply struct {
-	Value []byte
-	Found bool
-	Error string
+	Value   []byte
+	Found   bool
+	Error   string
+	Code    int
+	Pending bool
 }
 
 func (m *SecretGetReply) Decode(r *Reader) {
 	m.Value = r.Bytes()
 	m.Found = r.Bool()
 	m.Error = r.String()
+	m.Code = r.Int()
+	m.Pending = r.Bool()
 }
 
+// SecretSet is Presence: 0 none, 1 the user (biometry or passcode), 2 biometry as enrolled; Code as SecretGet's; Pending when the host stores it off its UI thread: SecretResult answers Req then.
 type SecretSet struct {
-	Service string
-	Account string
-	Value   []byte
+	Service        string
+	Account        string
+	Value          []byte
+	ThisDeviceOnly bool
+	Presence       int
+	Req            int
 }
 
 func (m *SecretSet) Encode(w *Writer) {
@@ -1059,17 +1083,24 @@ func (m *SecretSet) Encode(w *Writer) {
 	w.String(m.Service)
 	w.String(m.Account)
 	w.Bytes(m.Value)
+	w.Bool(m.ThisDeviceOnly)
+	w.Int(m.Presence)
+	w.Int(m.Req)
 }
 
 // Wait reports whether the caller waits for the host to run it.
 func (*SecretSet) Wait() bool { return true }
 
 type SecretSetReply struct {
-	Error string
+	Error   string
+	Code    int
+	Pending bool
 }
 
 func (m *SecretSetReply) Decode(r *Reader) {
 	m.Error = r.String()
+	m.Code = r.Int()
+	m.Pending = r.Bool()
 }
 
 type SecretDelete struct {
@@ -1642,7 +1673,7 @@ func (m *HideMagnifier) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*HideMagnifier) Wait() bool { return false }
 
-// TextMetrics is the metrics of a font (Android's Paint): ascent and descent, x-height, underline and strikethrough.
+// TextMetrics is the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough.
 type TextMetrics struct {
 	Family string
 	Size   float64
@@ -1665,6 +1696,7 @@ type TextMetricsReply struct {
 	Ascent             float64
 	Descent            float64
 	XHeight            float64
+	CapHeight          float64
 	UnderlinePosition  float64
 	UnderlineThickness float64
 	StrikePosition     float64
@@ -1674,6 +1706,7 @@ func (m *TextMetricsReply) Decode(r *Reader) {
 	m.Ascent = r.Float()
 	m.Descent = r.Float()
 	m.XHeight = r.Float()
+	m.CapHeight = r.Float()
 	m.UnderlinePosition = r.Float()
 	m.UnderlineThickness = r.Float()
 	m.StrikePosition = r.Float()
@@ -2029,6 +2062,149 @@ func (m *PictureInPictureRestored) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*PictureInPictureRestored) Wait() bool { return false }
+
+// SetAppBadge is the count on the app's icon (iOS) or launcher (Android); zero clears it. Not shown unless the person allows badges.
+type SetAppBadge struct {
+	Count int
+}
+
+func (m *SetAppBadge) Encode(w *Writer) {
+	w.Uvarint(CallSetAppBadge)
+	w.Int(m.Count)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetAppBadge) Wait() bool { return false }
+
+// NewDataStore is a website data store of a session: kept on disk under ID, a UUID, unless Ephemeral; Store numbers it, Error says why there is none.
+type NewDataStore struct {
+	ID        string
+	Ephemeral bool
+}
+
+func (m *NewDataStore) Encode(w *Writer) {
+	w.Uvarint(CallNewDataStore)
+	w.String(m.ID)
+	w.Bool(m.Ephemeral)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*NewDataStore) Wait() bool { return true }
+
+type NewDataStoreReply struct {
+	Store int
+	Error string
+}
+
+func (m *NewDataStoreReply) Decode(r *Reader) {
+	m.Store = r.Int()
+	m.Error = r.String()
+}
+
+// CloseDataStore is the end of the app's use of a store, which goes once no web view uses it.
+type CloseDataStore struct {
+	Store int
+}
+
+func (m *CloseDataStore) Encode(w *Writer) {
+	w.Uvarint(CallCloseDataStore)
+	w.Int(m.Store)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*CloseDataStore) Wait() bool { return false }
+
+// ListCookies is the store's cookies as lines of a Set-Cookie header's form (name=value; domain=…; path=…; expires=…; secure; httponly; samesite=…): every cookie, or with URL those a request to it sends.
+type ListCookies struct {
+	Req   int
+	Store int
+	URL   string
+}
+
+func (m *ListCookies) Encode(w *Writer) {
+	w.Uvarint(CallListCookies)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ListCookies) Wait() bool { return false }
+
+// SetCookie is a cookie to set, Name=Value with the Attributes of a Set-Cookie header (Path, SameSite, and Domain, Expires, Secure and HttpOnly when set) as a response from URL would; the other fields are what the cookie must be, which a store checks where it parses the attributes itself.
+type SetCookie struct {
+	Req        int
+	Store      int
+	URL        string
+	Name       string
+	Value      string
+	Attributes string
+	Domain     string
+	Path       string
+	Secure     bool
+	HTTPOnly   bool
+	SameSite   string
+}
+
+func (m *SetCookie) Encode(w *Writer) {
+	w.Uvarint(CallSetCookie)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+	w.String(m.Name)
+	w.String(m.Value)
+	w.String(m.Attributes)
+	w.String(m.Domain)
+	w.String(m.Path)
+	w.Bool(m.Secure)
+	w.Bool(m.HTTPOnly)
+	w.String(m.SameSite)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetCookie) Wait() bool { return false }
+
+// DeleteCookie is the cookie of Name, Domain and Path to delete, if any; a store that can only set cookies sets Name= with the Attributes, which expire it, as a response from URL.
+type DeleteCookie struct {
+	Req        int
+	Store      int
+	URL        string
+	Name       string
+	Domain     string
+	Path       string
+	Attributes string
+}
+
+func (m *DeleteCookie) Encode(w *Writer) {
+	w.Uvarint(CallDeleteCookie)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+	w.String(m.Name)
+	w.String(m.Domain)
+	w.String(m.Path)
+	w.String(m.Attributes)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*DeleteCookie) Wait() bool { return false }
+
+// ClearSiteData is the data of Types (platform.SiteData) to delete from the store, whatever its age.
+type ClearSiteData struct {
+	Req   int
+	Store int
+	Types int
+}
+
+func (m *ClearSiteData) Encode(w *Writer) {
+	w.Uvarint(CallClearSiteData)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.Int(m.Types)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ClearSiteData) Wait() bool { return false }
 
 // ReadyEvent is the app finished launching.
 type ReadyEvent struct {
@@ -2538,6 +2714,23 @@ func (m *NotifyDoneEvent) Decode(r *Reader) {
 	m.Error = r.String()
 }
 
+// SecretResultEvent is the answer to a SecretGet or SecretSet that was Pending, on any thread.
+type SecretResultEvent struct {
+	Req   int
+	Value []byte
+	Found bool
+	Error string
+	Code  int
+}
+
+func (m *SecretResultEvent) Decode(r *Reader) {
+	m.Req = r.Int()
+	m.Value = r.Bytes()
+	m.Found = r.Bool()
+	m.Error = r.String()
+	m.Code = r.Int()
+}
+
 type NotificationClickedEvent struct {
 	NotificationID string
 }
@@ -3036,6 +3229,21 @@ type StackPopAttemptEvent struct {
 func (m *StackPopAttemptEvent) Decode(r *Reader) {
 	m.ID = r.Int()
 	m.Key = r.String()
+}
+
+// SiteDataDoneEvent is the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked.
+type SiteDataDoneEvent struct {
+	Req         int
+	Cookies     []string
+	Error       string
+	Unsupported bool
+}
+
+func (m *SiteDataDoneEvent) Decode(r *Reader) {
+	m.Req = r.Int()
+	m.Cookies = r.Strings()
+	m.Error = r.String()
+	m.Unsupported = r.Bool()
 }
 
 // EventWaits reports whether the host waits for the reply of event op.

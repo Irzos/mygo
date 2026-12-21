@@ -447,18 +447,21 @@ func Read(n *Node, start, end int, out *strings.Builder) {
 // returns false.
 func Chunks(n *Node, a, b int, fn func(s string) bool) {
 	a, b = max(0, a), min(b, Sum(n).Bytes)
-	var walk func(n *Node, off int) bool
-	walk = func(n *Node, off int) bool {
-		if n == nil || off >= b || off+n.sum.Bytes <= a {
-			return true
-		}
-		if n.left == nil {
-			lo, hi := max(a-off, 0), min(b-off, len(n.text))
-			return fn(n.text[lo:hi])
-		}
-		return walk(n.left, off) && walk(n.right, off+n.left.sum.Bytes)
+	if a >= b {
+		return
 	}
-	walk(n, 0)
+	chunksWalk(n, 0, a, b, fn)
+}
+
+func chunksWalk(n *Node, off, a, b int, fn func(s string) bool) bool {
+	if n == nil || off >= b || off+n.sum.Bytes <= a {
+		return true
+	}
+	if n.left == nil {
+		lo, hi := max(a-off, 0), min(b-off, len(n.text))
+		return fn(n.text[lo:hi])
+	}
+	return chunksWalk(n.left, off, a, b, fn) && chunksWalk(n.right, off+n.left.sum.Bytes, a, b, fn)
 }
 
 // WriteTo writes the text to w, a chunk at a time.

@@ -747,7 +747,9 @@ func TestSwipeRowRounded(t *testing.T) {
 	}
 	img := tt.Image()
 	k := img.Bounds().Dx() / 300
-	corner, middle := img.RGBAAt(298*k, 1*k), img.RGBAAt(260*k, 30*k)
+	// The tile's color above its label, whose glyphs its middle may show.
+	tile, _ := tt.Find("Delete")
+	corner, middle := img.RGBAAt(298*k, 1*k), img.RGBAAt(int(tile.X+tile.W/2)*k, int(tile.Y+4)*k)
 	if corner == middle {
 		t.Errorf("the row's corner shows the tile's color %v", middle)
 	}
@@ -755,7 +757,6 @@ func TestSwipeRowRounded(t *testing.T) {
 		t.Errorf("the tile's middle is %v, not its Danger color", middle)
 	}
 	// The tile stands apart from the face as from the row's edge.
-	tile, _ := tt.Find("Delete")
 	face := 300 + ui.Untrack(s.offset().Get)
 	if gap, edge := tile.X-face, 300-(tile.X+tile.W); gap < swipeTileInset-0.5 || gap > edge+0.5 || gap < edge-0.5 {
 		t.Errorf("the tile %v: %v from the face, %v from the row's edge", tile, gap, edge)

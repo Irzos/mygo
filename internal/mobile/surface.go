@@ -338,6 +338,9 @@ func (s *surface) SetStack(screens []platform.StackScreen) {
 		c.HideTabs[i] = sc.HideTabs
 		c.PreventPop[i] = sc.PreventPop
 	}
+	if !s.w.placed {
+		s.w.stack = &c // told again once the window has a place
+	}
 	s.w.b.call(&c, &wire.SetStackReply{})
 }
 

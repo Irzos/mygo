@@ -234,7 +234,7 @@ db := filepath.Join(dir, "notes.db")
 
 ## Dock 与任务栏
 
-- `App.SetBadgeCount(n)` 在应用图标上显示计数：Dock（macOS）、应用窗口的任务栏按钮（Windows，超过 99 显示为 99+），或启动器条目（支持它的 Linux Dock）；零会清除它。
+- `App.SetBadgeCount(n)` 在应用图标上显示计数：Dock（macOS）、应用窗口的任务栏按钮（Windows，超过 99 显示为 99+）、启动器条目（支持它的 Linux Dock），或主屏幕图标（iOS，需允许徽标）；零会清除它。
 - `App.Dock` 控制 macOS 上的 Dock 图标：`SetBadge` 显示任意文本，`Bounce` 请求注意，`SetIcon` 替换图标，`SetMenu` 向它的菜单添加项（见 [Dock 菜单](menus.md#dock-菜单)），`Hide` 和 `Show` 移除并恢复它。
 - `App.SetActivationPolicy(mygo.ActivationPolicyAccessory)` 移除驻留菜单栏的应用的 Dock 图标，见[托盘图标](menus.md#托盘图标)；它的窗口仍可显示。`App.ActivationPolicy` 返回该策略。
 - `App.Focus` 把应用带到前面，`App.IsActive` 报告它是否在前面：活动应用，或在 Windows 和 Linux 上拥有焦点窗口的应用。在 macOS 上，`App.Hide` 和 `App.Show` 隐藏并显示它的所有窗口，`App.ShowAboutPanel` 显示标准的关于面板。
@@ -284,7 +284,7 @@ mygo.App.SetDMABUFRenderer(mygo.DMABUFRendererAuto)
 
 ## 浏览数据
 
-`App.ClearBrowsingData()` 删除应用页面存储的内容：Cookie、本地和会话存储、IndexedDB、Service Worker 和缓存，例如用户退出登录时。打开的页面会把内存中的内容保留到重新加载。它清除默认会话；`Session.ClearData` 清除另一个会话，或只清除某些类型的数据。
+`App.ClearBrowsingData()` 删除应用页面存储的内容：Cookie、本地和会话存储、IndexedDB、Service Worker 和缓存，例如用户退出登录时。打开的页面会把内存中的内容保留到重新加载。它清除默认会话；`Session.ClearData` 清除另一个会话，或只清除某些类型的数据。在 Android 上它只能清除 Cookie（`SiteDataCookies`），清除其他类型会返回 `ErrUnsupported`：Android 的 webview 没有清除它们的调用。
 
 ### Cookie
 
@@ -319,6 +319,8 @@ Cookie 的名称、域和路径标识它：`Set` 替换同名、同域、同路�
 
 在 Windows 上，WebView2 只能通过 web 视图提供 Cookie：如果没有窗口或原生 UI 中的 web 视图显示页面，这些方法以及 `App.ClearBrowsingData` 会创建隐藏的 web 视图，并启动 WebView2 浏览器进程。窗口创建首个页面的 web 视图时，会等待正在进行的调用完成。页面显示后，或应用不显示页面且最后一次调用结束几秒后，隐藏的 web 视图会关闭，WebView2 进程也随之退出；但如果会话中有仅在 WebView2 进程运行期间保留的 Cookie，隐藏视图就会保持打开，包括 `Expires` 为零值的 Cookie，以及临时会话中的所有 Cookie。WebView2 在调用返回后才应用更改，因此这些方法会等待更改生效；如果两秒内未生效（例如引擎拒绝了某个 Cookie），则返回错误。在 Linux 上，这些方法需要 WebKitGTK 2.42 或更新版本，`Set` 还需要 libsoup 2.70 或更新版本；WebKitGTK 将 Cookie 保存在应用用户数据目录（`~/.config/<Name>`）下的 `cookies.sqlite` 中。
 
+这些方法在手机上同样可用：通过页面让用户登录的应用，可以像在桌面上一样读取会话的 Cookie，包括 `HttpOnly` 的。在 iOS 上，它们是会话的 `WKWebsiteDataStore` 的 `WKHTTPCookieStore`，支持 `CookieFilter` 的所有字段。在 Android 上，它们是应用的所有 web 视图共享的 `CookieManager` 的 Cookie：`List` 需要 `URL`，因为 Android 的 webview 只列出请求会携带的 Cookie（Android System WebView 有 `GET_COOKIE_INFO` 时带有属性，当前版本都有；较旧的版本返回 `ErrUnsupported`）；`Delete` 会设置一个同名、同域、同路径的过期 Cookie 来取代它。Android 不支持默认会话以外的会话，所以也不支持它们的 Cookie（`ErrUnsupported`）。
+
 ### 会话
 
 每个页面都显示在默认会话中，除非 `PageOptions.Session` 指定另一个：它有自己的 Cookie、本地和会话存储、IndexedDB、缓存和 Service Worker，其他会话的页面看不到它们，就像 Electron 的分区。同一服务的两个账号同时使用、一个私密窗口、一个不能看到用户登录状态的预览，或一个与应用自身存储隔离的第三方页面，各用一个会话：
@@ -338,7 +340,7 @@ err = work.ClearData(mygo.SiteDataAll)                             // signing ou
 err = work.ClearData(mygo.SiteDataCookies | mygo.SiteDataCaches)  // some kinds
 ```
 
-`NewSession` 为同一名称返回同一个会话，其数据像默认会话一样留在磁盘上。`NewEphemeralSession` 每次都返回新会话，不向磁盘写入任何内容：最后一个使用它的页面关闭时，它的数据消失，下一个页面从空开始。第一页打开之前设置的 Cookie 会进入该页面。`mygo.Cookies` 和 `App.ClearBrowsingData` 属于默认会话，`mygo.DefaultSession()` 也返回它。页面用 `window.open` 或 `target="_blank"` 链接打开的窗口位于打开者的会话中，无论打开处理器返回的选项中的 `Session` 是什么。自定义协议（`mygo.Protocol`）为每个会话的页面提供服务，[原生 UI](ui/web-view.md) 中的 web 视图也在其 `PageOptions` 中接受一个会话。
+`NewSession` 为同一名称返回同一个会话，其数据像默认会话一样留在磁盘上。`NewEphemeralSession` 每次都返回新会话，不向磁盘写入任何内容：最后一个使用它的页面关闭时，它的数据消失，下一个页面从空开始。第一页打开之前设置的 Cookie 会进入该页面。`mygo.Cookies` 和 `App.ClearBrowsingData` 属于默认会话，`mygo.DefaultSession()` 也返回它。页面用 `window.open` 或 `target="_blank"` 链接打开的窗口位于打开者的会话中，无论打开处理器返回的选项中的 `Session` 是什么。自定义协议（`protocol` 包）为每个会话的页面提供服务，[原生 UI](ui/web-view.md) 中的 web 视图也在其 `PageOptions` 中接受一个会话。
 
 `ClearData` 接受 `SiteDataCookies`、`SiteDataLocalStorage`（连同会话存储）、`SiteDataIndexedDB`（连同 WebSQL）、`SiteDataCaches`（HTTP 缓存和 Cache Storage）、`SiteDataServiceWorkers`，或 `SiteDataAll`：引擎为站点保留的所有数据，包括这些类型和它拥有的其他类型。
 
@@ -347,5 +349,7 @@ err = work.ClearData(mygo.SiteDataCookies | mygo.SiteDataCaches)  // some kinds
 | macOS | 从 macOS 14 起，`WKWebsiteDataStore dataStoreForIdentifier:`，使用由名称生成的 UUID；之前是持续到应用退出的内存存储 | `nonPersistentDataStore` |
 | Linux | 自己的 web 上下文，数据在用户数据目录的 `Sessions/<UUID>` 中，缓存在缓存目录的对应位置；WebKitGTK 2.16 或更新版本 | 带临时网站数据管理器的 web 上下文 |
 | Windows | WebView2 配置文件 `mygo-<UUID>`，位于应用的 WebView2 用户数据中；WebView2 Runtime 1.0.1185 或更新版本 | InPrivate 配置文件 `mygo-private-<n>`，WebView2 在最后一个 web 视图关闭时丢弃它 |
+| iOS | `WKWebsiteDataStore(forIdentifier:)`，使用由名称生成的 UUID | `nonPersistent()` |
+| Android | 不支持：`CookieManager` 和 webview 的存储属于整个应用，所有页面共享 | 不支持 |
 
 在 Windows 上，会话的 Cookie 来自其配置文件的 web 视图，与默认会话一样：在它的某个窗口显示页面之前，这些调用会创建一个隐藏的 web 视图。

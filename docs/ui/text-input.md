@@ -194,8 +194,10 @@ Text inputs follow platform editing conventions:
   and -E to the ends of the paragraph, -K deletes to its end, -B, -F,
   -P and -N move, -H and -D delete a character.
 - Clipboard and history: Cmd+A, C, X, V, Z and Shift+Cmd+Z (plus Ctrl+Y on
-  Windows and Linux) select all, copy, cut, paste, undo and redo. A
-  `TextInput` replaces line breaks in pasted text with spaces.
+  Windows and Linux) select all, copy, cut, paste, undo and redo. On
+  Windows and Linux, Ctrl+Insert, Shift+Insert and Shift+Delete copy,
+  paste and cut too; with nothing selected, Shift+Delete deletes as
+  Delete. A `TextInput` replaces line breaks in pasted text with spaces.
 - Input methods (IME): composition is displayed underlined at the caret.
   The system's input methods read the whole text, and where each part of
   it shows, as in the system's own text fields: reconversion, the

@@ -769,14 +769,14 @@ func TestPullToRefreshOverContent(t *testing.T) {
 	tt.FingerMove(Point{100, 190})
 	tt.Frame()
 	o := tt.e.touch.(*fingers).overOf(sv.id)
-	if o == nil || -o.over[1] < refreshPull {
+	if o == nil || -o.over[1] < swipeRefreshPull {
 		t.Fatalf("pulled, it shows %+v", o)
 	}
 	img := tt.Image()
 	if !red(img.RGBAAt(100, 105)) || !red(img.RGBAAt(5, 105)) {
 		t.Error("the content moved as the finger pulled")
 	}
-	cy := int(min(-o.over[1], refreshPull*1.5) - 20)
+	cy := int(swipeTop(-o.over[1]) + swipeDisc/2)
 	if img.RGBAAt(100, cy) == img.RGBAAt(5, cy) {
 		t.Errorf("no indicator at %v", cy)
 	}

@@ -127,19 +127,22 @@ func (s *surface) replace(r *platform.TextRange, text string) {
 
 // deleteAround deletes units before and after the selection, which only
 // keys reach where the document does not show the host: a password's text.
+// An input method asks for all of it with counts of math.MaxInt32, which
+// stop at the document's ends, or at a window's worth of keys.
 func (s *surface) deleteAround(before, after int) {
 	c := s.text.Client
 	if c == nil || s.text.Traits.Secure {
-		for range before {
+		for range min(before, textWindow) {
 			s.key(platform.KeyBackspace)
 		}
-		for range after {
+		for range min(after, textWindow) {
 			s.key(platform.KeyDelete)
 		}
 		return
 	}
 	sel := c.Selection().Range
-	if after > 0 {
+	_, end := c.TextForRange(platform.TextRange{Start: math.MaxInt32, End: math.MaxInt32})
+	if after = min(after, end.End-sel.End); after > 0 {
 		c.ReplaceText(&platform.TextRange{Start: sel.End, End: sel.End + after}, "")
 	}
 	if before > 0 {

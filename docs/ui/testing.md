@@ -110,7 +110,7 @@ send input at explicit `ui.Point` coordinates, whatever is there.
   `tt.Checked(s)`, `tt.Cursor()`, `tt.OpenedURLs()`, `tt.WebViewAt(p)`
   (the [web view](web-view.md) taking the pointer at `p`, nil for none;
   a test shows a `*ui.TestWebView` where the app shows a window's),
-  `tt.Access()` (the accessibility tree), `tt.Image()` (renders the last frame to an
+  `tt.AccessAll()` (what assistive technology reads), `tt.Image()` (renders the last frame to an
   `*image.RGBA` on the CPU, over the `Page` of each `TestWebView` it shows), and `ui.Render(view, w, h, scale)` (renders
   a single frame without keeping a tester).
 - **Frames and time.** `tt.Frame()` drains posted callbacks (`c.Post`),
@@ -219,14 +219,17 @@ for _, r := range tt.Remakes()[n:] {
 
 ## Accessibility
 
-`tt.Access()` returns the `*platform.AccessTree` built for assistive
-technology from the current element tree, with each node's role, name,
-value, states (`Checked`, `Selected`, `Disabled`, `Expanded`, etc.) and
-bounds. `tt.AccessByRole(role, name)` finds an element by its role and
-accessible name, as Testing Library's `getByRole` ("" for any name),
+`tt.AccessByRole(role, name)` finds an element by its role and accessible
+name, as Testing Library's `getByRole` ("" for any name),
 `tt.AccessNamed(name)` by its name alone, and `tt.AccessAll()` lists every
 element in reading order, each a `ui.AccessInfo` with its role, name,
-value, states and properties ([accessibility](accessibility.md#testing)).
+value, states (`Checked`, `Selected`, `Disabled`, `Expanded`, etc.),
+properties and, for a text field, its selection, formats and lines
+([accessibility](accessibility.md#testing)).
+Its `Bounds` is what shows of the element, cut by the scroll containers
+and clips around it (W and H 0 where none shows, `Offscreen`), and its
+`UnclippedBounds` the whole box, also of a row past a scroll's fold: to
+check the size of every element of a view without scrolling to each.
 Reading them does not run a frame.
 
 ```go

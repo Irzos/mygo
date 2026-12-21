@@ -321,6 +321,9 @@ type movingRef struct {
 // tracks show of it while they move, or with its paint-time values
 // (live.go).
 func (e *engine) paintStyle(id nodeID) *cstyle {
+	if id == e.looked && id != 0 {
+		return e.look
+	}
 	if n := e.n(id); n.flags&flagMoving != 0 || n.live {
 		return &e.ext[id].motion.style
 	}

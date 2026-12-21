@@ -139,7 +139,7 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 			// A submenu is named to assistive technology by its item,
 			// and a menu button's menu by the button, as ARIA's menu
 			// button pattern has it, unless the app names it.
-			panel.Access(func(n *platform.AccessNode) {
+			panel.access(func(n *platform.AccessNode) {
 				if n.Label == "" && e.n(trig).flags&flagRemoved == 0 {
 					n.Label = e.accessName(trig)
 				}

@@ -713,7 +713,7 @@ func uiArgRole(fn *types.Func, param *types.Var) role {
 		return roleHandler
 	case strings.HasPrefix(name, "On"), name == "OverlayShortcut", name == "ObserveInput", name == "EndReached", name == "Reorder":
 		return roleHandler
-	case name == "Content" && recv == "MenuItem", name == "Measure", name == "Access", name == "AccessChildren",
+	case name == "Content" && recv == "MenuItem", name == "Measure", name == "AccessText", name == "AccessChildren",
 		name == "Do" || name == "Frame" || name == "FindBar":
 		return roleUnknown
 	}

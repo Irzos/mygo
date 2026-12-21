@@ -204,7 +204,7 @@ func makeAnalyzer() throws -> any Analyzer {
 
 方法名变成小驼峰（`DetectLanguage` → `detectLanguage`，`URLFor` → `urlFor`），参数保留其 Go 名称作为 Swift 标签。
 
-**上下文。** 第一个参数是 `context.Context` 的方法，在 Swift 中是 `async` 方法，并在 `Task` 中运行。取消上下文会取消该任务，因此 `Task.isCancelled` 和 `try Task.checkCancellation()` 能看到它；可取消的 await，例如 `Task.sleep`，会抛出 `CancellationError`，Go 会以 `ctx.Err()` 收到。上下文的截止时间一到，任务就会被取消。上下文不会作为参数传给实现：在实现里，它只用于传递取消。没有上下文的方法是同步的，在调用方 goroutine 的线程上运行，或在有 `//mygo:mainthread` 时在主线程上运行：让这些方法保持快速，因为视图和处理器会在主线程上调用它们。
+**上下文。** 第一个参数是 `context.Context` 的方法，在 Swift 中是 `async` 方法，并在 `Task` 中运行。取消上下文会取消该任务，因此 `Task.isCancelled` 和 `try Task.checkCancellation()` 能看到它；可取消的 await，例如 `Task.sleep`，会抛出 `CancellationError`，Go 会以 `ctx.Err()` 收到。上下文的截止时间一到，任务就会被取消。上下文不会作为参数传给实现：在实现里，它只用于传递取消。上下文一结束，Go 就返回 `ctx.Err()`，不等任务结束；如果任务之后仍然返回了对象，例如在看到取消之前已经打开了设备，这个对象会在那时被关闭。没有上下文的方法是同步的，在调用方 goroutine 的线程上运行，或在有 `//mygo:mainthread` 时在主线程上运行：让这些方法保持快速，因为视图和处理器会在主线程上调用它们。
 
 **流。** 方法返回的迭代器会依次产出 Swift 流中的值。循环开始时启动流；循环中断、上下文取消、流结束或抛出错误时停止流。如果 Go 先停止迭代，就会取消流的任务并运行 `onTermination`：应在其中停止流启动的工作。
 

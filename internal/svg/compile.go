@@ -128,12 +128,13 @@ const maxCompiledNodes = 1 << 17
 
 func newCompiler(root *elem, rep *report, ext *extras) *compiler {
 	c := &compiler{
-		root: root, ids: map[string]*elem{}, styles: map[*elem]*style{},
-		grads: map[*elem]*gradient{}, clips: map[*elem]*clipDef{}, masks: map[*elem]*maskDef{},
-		budget: maxCompiledNodes, base: initialStyle(), rep: rep, ext: ext,
+		root: root, budget: maxCompiledNodes, base: initialStyle(), rep: rep, ext: ext,
 	}
 	walk(root, func(e *elem) {
-		if id := e.attrs["id"]; id != "" {
+		if id := e.attr("id"); id != "" {
+			if c.ids == nil {
+				c.ids = map[string]*elem{}
+			}
 			if _, ok := c.ids[id]; !ok {
 				c.ids[id] = e
 			}
@@ -147,7 +148,7 @@ func (c *compiler) diag() float64 { return math.Sqrt((c.vw*c.vw + c.vh*c.vh) / 2
 // length parses the attribute name of e as a length, with def when it is
 // missing or in error, percentages of base.
 func (c *compiler) length(e *elem, name string, base, def float64) float64 {
-	if v, ok := e.attrs[name]; ok {
+	if v, ok := e.lookupAttr(name); ok {
 		if l, ok := parseLength(v, base); ok {
 			return l
 		}
@@ -176,6 +177,9 @@ func (c *compiler) domStyle(e *elem) *style {
 		parent = c.domStyle(e.parent)
 	}
 	s := c.style(e, parent)
+	if c.styles == nil {
+		c.styles = map[*elem]*style{}
+	}
 	c.styles[e] = &s
 	return &s
 }
@@ -183,9 +187,9 @@ func (c *compiler) domStyle(e *elem) *style {
 // doc compiles the document.
 func (c *compiler) doc() *Doc {
 	root := c.root
-	vb, hasVB := parseViewBox(root.attrs["viewBox"])
-	w, wok := absLength(root.attrs["width"])
-	h, hok := absLength(root.attrs["height"])
+	vb, hasVB := parseViewBox(root.attr("viewBox"))
+	w, wok := absLength(root.attr("width"))
+	h, hok := absLength(root.attr("height"))
 	switch {
 	case wok && hok:
 	case hasVB && wok:
@@ -206,7 +210,7 @@ func (c *compiler) doc() *Doc {
 		vb = box{0, 0, w, h}
 	}
 	c.vw, c.vh = vb.w, vb.h
-	d := &Doc{view: vb, par: parseAspect(root.attrs["preserveAspectRatio"]), w: math.Max(w, 0), h: math.Max(h, 0)}
+	d := &Doc{view: vb, par: parseAspect(root.attr("preserveAspectRatio")), w: math.Max(w, 0), h: math.Max(h, 0)}
 	st := c.style(root, &c.base)
 	if !st.display {
 		return d
@@ -214,8 +218,35 @@ func (c *compiler) doc() *Doc {
 	n := &node{m: identity}
 	c.group(n, root, &st)
 	c.finish(n, &st)
+	n.m = c.transform(&st, n.bbox, n.hasBox)
 	d.root, d.current = n, c.current
 	return d
+}
+
+// transform returns the element's transform matrix, applied around its
+// transform-origin relative to its transform-box.
+func (c *compiler) transform(st *style, bbox box, hasBox bool) matrix {
+	if st.transform == "" {
+		return identity
+	}
+	ref := box{0, 0, c.vw, c.vh}
+	if st.transformBox == transformBoxFill && hasBox {
+		ref = bbox
+	}
+	m, ok := parseTransformBox(st.transform, ref.w, ref.h, st.fontSize)
+	if !ok || m == identity {
+		return identity
+	}
+	ox, oy := ref.x, ref.y
+	if st.transformOrigin != "" {
+		if x, y, ok := parseTransformOrigin(st.transformOrigin, ref, st.fontSize); ok {
+			ox, oy = x, y
+		}
+	}
+	if ox == 0 && oy == 0 {
+		return m
+	}
+	return translate(ox, oy).mul(m).mul(translate(-ox, -oy))
 }
 
 // absLength parses an absolute length, ignoring percentages.
@@ -286,7 +317,7 @@ func (c *compiler) elem(e *elem, parent *style) *node {
 		// requiredExtensions fails: MyGo supports no extension. It draws no
 		// foreignObject either, and what follows one is for those that don't.
 		for _, k := range e.kids {
-			if k.attrs["requiredExtensions"] != "" || k.name == "foreignObject" || k.name == "title" || k.name == "desc" || k.name == "metadata" {
+			if k.attr("requiredExtensions") != "" || k.name == "foreignObject" || k.name == "title" || k.name == "desc" || k.name == "metadata" {
 				continue
 			}
 			if kn := c.elem(k, &st); kn != nil {
@@ -339,23 +370,21 @@ func (c *compiler) elem(e *elem, parent *style) *node {
 			body := &node{m: identity, shape: n.shape}
 			c.finish(body, &c.base)
 			n.shape, n.kids = nil, append([]*node{body}, ms...)
-			if t, ok := e.attrs["transform"]; ok {
-				n.m = parseTransform(t)
-			}
 			c.finish(n, &st)
 			// What is in its objectBoundingBox units spans the shape
 			// alone.
 			n.bbox, n.hasBox = body.bbox, body.hasBox
+			n.m = c.transform(&st, n.bbox, n.hasBox)
 			return n
 		}
 	}
 	if n.shape == nil && n.text == nil && len(n.kids) == 0 {
 		return nil
 	}
-	if t, ok := e.attrs["transform"]; ok {
-		n.m = parseTransform(t).mul(n.m)
-	}
 	c.finish(n, &st)
+	if m := c.transform(&st, n.bbox, n.hasBox); m != identity {
+		n.m = m.mul(n.m)
+	}
 	return n
 }
 
@@ -365,8 +394,8 @@ func (c *compiler) viewport(e *elem, st *style, x, y, w, h float64) []*node {
 	vw, vh := c.vw, c.vh
 	defer func() { c.vw, c.vh = vw, vh }()
 	inner := &node{m: identity}
-	if vb, ok := parseViewBox(e.attrs["viewBox"]); ok {
-		inner.m = viewBoxTransform(vb, parseAspect(e.attrs["preserveAspectRatio"]), w, h)
+	if vb, ok := parseViewBox(e.attr("viewBox")); ok {
+		inner.m = viewBoxTransform(vb, parseAspect(e.attr("preserveAspectRatio")), w, h)
 		c.vw, c.vh = vb.w, vb.h
 	} else {
 		c.vw, c.vh = w, h
@@ -426,7 +455,7 @@ func (c *compiler) use(n *node, e *elem, st *style) bool {
 }
 
 func hrefID(e *elem) string {
-	v := strings.TrimSpace(e.attrs["href"])
+	v := strings.TrimSpace(e.attr("href"))
 	if !strings.HasPrefix(v, "#") {
 		return ""
 	}
@@ -447,7 +476,7 @@ func (c *compiler) shapePath(e *elem) path {
 	vw, vh, diag := c.vw, c.vh, c.diag()
 	switch e.name {
 	case "path":
-		pa = parsePath(e.attrs["d"])
+		pa = parsePath(e.attr("d"))
 	case "rect":
 		x, y := c.length(e, "x", vw, 0), c.length(e, "y", vh, 0)
 		w, h := c.length(e, "width", vw, 0), c.length(e, "height", vh, 0)
@@ -468,7 +497,7 @@ func (c *compiler) shapePath(e *elem) path {
 		pa.moveTo(point{c.length(e, "x1", vw, 0), c.length(e, "y1", vh, 0)})
 		pa.lineTo(point{c.length(e, "x2", vw, 0), c.length(e, "y2", vh, 0)})
 	case "polyline", "polygon":
-		n := numbers(e.attrs["points"])
+		n := numbers(e.attr("points"))
 		for i := 0; i+1 < len(n); i += 2 {
 			if i == 0 {
 				pa.moveTo(point{n[i], n[i+1]})
@@ -486,8 +515,8 @@ func (c *compiler) shapePath(e *elem) path {
 // radii returns the rx and ry of a rect or ellipse: one that is missing,
 // or in error, is the other.
 func (c *compiler) radii(e *elem, vw, vh float64) (float64, float64) {
-	rx, okX := parseLength(e.attrs["rx"], vw)
-	ry, okY := parseLength(e.attrs["ry"], vh)
+	rx, okX := parseLength(e.attr("rx"), vw)
+	ry, okY := parseLength(e.attr("ry"), vh)
 	okX, okY = okX && rx >= 0, okY && ry >= 0
 	switch {
 	case okX && !okY:
@@ -542,6 +571,9 @@ func (c *compiler) gradient(e *elem) *gradient {
 	if g, ok := c.grads[e]; ok {
 		return g
 	}
+	if c.grads == nil {
+		c.grads = map[*elem]*gradient{}
+	}
 	c.grads[e] = nil
 	chain := []*elem{e}
 	for cur := e; len(chain) < 32; {
@@ -560,7 +592,7 @@ func (c *compiler) gradient(e *elem) *gradient {
 			if own && el.name != e.name {
 				continue
 			}
-			if v, ok := el.attrs[name]; ok {
+			if v, ok := el.lookupAttr(name); ok {
 				return v, true
 			}
 		}
@@ -633,7 +665,7 @@ func (c *compiler) stops(e *elem) []stop {
 		}
 		st := c.domStyle(k)
 		off := 0.0
-		if v, ok := k.attrs["offset"]; ok {
+		if v, ok := k.lookupAttr("offset"); ok {
 			off = parseOpacity(strings.TrimSpace(v), 0)
 		}
 		off = math.Max(off, last)
@@ -660,9 +692,12 @@ func (c *compiler) clipRef(id string) *clipDef {
 	if cd, ok := c.clips[el]; ok {
 		return cd // nil while it is being compiled: it clips itself
 	}
+	if c.clips == nil {
+		c.clips = map[*elem]*clipDef{}
+	}
 	c.clips[el] = nil
-	cd := &clipDef{m: parseTransform(el.attrs["transform"]), bbox: strings.TrimSpace(el.attrs["clipPathUnits"]) == "objectBoundingBox"}
 	st := c.domStyle(el)
+	cd := &clipDef{m: c.transform(st, box{}, false), bbox: strings.TrimSpace(el.attr("clipPathUnits")) == "objectBoundingBox"}
 	for _, k := range el.kids {
 		if n := c.clipKid(k, st, 0); n != nil {
 			cd.kids = append(cd.kids, n)
@@ -684,7 +719,7 @@ func (c *compiler) clipKid(k *elem, parent *style, depth int) *node {
 	if !st.display || !st.visible {
 		return nil
 	}
-	n := &node{m: parseTransform(k.attrs["transform"])}
+	n := &node{m: identity}
 	switch {
 	case k.name == "use":
 		ref := c.ids[hrefID(k)]
@@ -695,13 +730,15 @@ func (c *compiler) clipKid(k *elem, parent *style, depth int) *node {
 		if kid == nil {
 			return nil
 		}
-		n.m = n.m.mul(translate(c.length(k, "x", c.vw, 0), c.length(k, "y", c.vh, 0)))
+		n.m = c.transform(&st, box{}, false).mul(translate(c.length(k, "x", c.vw, 0), c.length(k, "y", c.vh, 0)))
 		n.kids = []*node{kid}
 	case isShape(k.name):
 		pa := c.shapePath(k)
 		if len(pa.ops) == 0 {
 			return nil
 		}
+		bbox, hasBox := pa.bounds()
+		n.m = c.transform(&st, bbox, hasBox)
 		n.shape = &shape{path: pa, evenOdd: st.clipEvenOdd}
 	case k.name == "text":
 		c.rep.add("<text> in <clipPath>")
@@ -721,10 +758,13 @@ func (c *compiler) maskRef(id string) *maskDef {
 	if md, ok := c.masks[el]; ok {
 		return md
 	}
+	if c.masks == nil {
+		c.masks = map[*elem]*maskDef{}
+	}
 	c.masks[el] = nil
 	md := &maskDef{
-		units:   strings.TrimSpace(el.attrs["maskUnits"]) != "userSpaceOnUse",
-		content: strings.TrimSpace(el.attrs["maskContentUnits"]) == "objectBoundingBox",
+		units:   strings.TrimSpace(el.attr("maskUnits")) != "userSpaceOnUse",
+		content: strings.TrimSpace(el.attr("maskContentUnits")) == "objectBoundingBox",
 	}
 	bw, bh := c.vw, c.vh
 	if md.units {

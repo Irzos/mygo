@@ -336,7 +336,7 @@ func TestWebViewAccess(t *testing.T) {
 	tt := NewTester(func() {
 		WebView(page).Style(style.Grow(1)).Label("Docs")
 	}, 300, 200)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	found := false
 	for _, n := range tree.Nodes {
 		if n.WebView == page.n {

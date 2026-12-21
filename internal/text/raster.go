@@ -3,6 +3,7 @@ package text
 import (
 	"image"
 	"math"
+	"slices"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -128,6 +129,7 @@ type atlasEntry struct {
 func (s *System) BeginFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.clearRetryGlyphs()
 	s.MaskAtlas.ResetTransient()
 	clear(s.transient)
 	s.forgetLeftOut()
@@ -201,70 +203,27 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	a := s.MaskAtlas
 	if color {
 		a = s.ColorAtlas
-	}
-	var keep []*atlasEntry
-	need := want
-	if !color {
+	} else {
 		for _, g := range s.transient {
-			need += (int(g.W) + 1) * (int(g.H) + 1)
-		}
-		clear(s.transient)
-		a.ResetTransient()
-		for k, e := range s.masks {
-			if e.used != s.frame {
-				delete(s.masks, k)
-				continue
-			}
-			keep = append(keep, e)
+			want += (int(g.W) + 1) * (int(g.H) + 1)
 		}
 	}
-	// Glyphs and runs drawn in the last keptGlyphFrames frames stay too when
-	// they fit half an atlas of keptAtlasBytes, or of this one if larger:
-	// rasterizing a glyph again costs more than its room (on Android a call
-	// into the platform's text stack each), and text scrolled back to, or a
-	// page shown again, draws them again soon. Else those of this frame stay.
+	// Keep recent glyphs for text scrolled back to or a page shown again,
+	// but grow past the budget only for what the current frame draws.
 	since := s.frame - min(s.frame, keptGlyphFrames)
-	recent := need
-	for _, e := range keep {
-		recent += (int(e.W) + 1) * (int(e.H) + 1)
-	}
-	for _, e := range s.glyphs {
-		if e.OK && e.inColor() == color && e.used >= since {
-			recent += (int(e.W) + 1) * (int(e.H) + 1)
-		}
-	}
-	for _, e := range s.runs {
-		if e.inColor() == color && e.used >= since {
-			recent += (int(e.W) + 1) * (int(e.H) + 1)
-		}
-	}
-	if recent*2 > max(keptAtlasBytes/a.BPP, a.W*a.H) {
+	keep, area := s.keptEntries(color, since, s.frame)
+	need := want + area
+	if need*2 > max(keptAtlasBytes/a.BPP, a.W*a.H) {
 		since = s.frame
-	}
-	for k, e := range s.glyphs {
-		if !e.OK || e.inColor() != color {
-			continue // blank glyphs take no room
+		current := keep[:0]
+		for _, e := range keep {
+			if e.used == s.frame {
+				current = append(current, e)
+			} else {
+				need -= (int(e.W) + 1) * (int(e.H) + 1)
+			}
 		}
-		if e.used < since {
-			delete(s.glyphs, k)
-			continue
-		}
-		keep = append(keep, e)
-	}
-	for k, e := range s.runs {
-		if e.inColor() != color {
-			continue
-		}
-		if e.used < since {
-			delete(s.runs, k)
-			continue
-		}
-		keep = append(keep, e)
-	}
-	rects := make([]image.Rectangle, len(keep))
-	for i, e := range keep {
-		rects[i] = image.Rect(int(e.X), int(e.Y), int(e.X)+int(e.W), int(e.Y)+int(e.H))
-		need += (int(e.W) + 1) * (int(e.H) + 1)
+		keep = current
 	}
 	// Shelves waste room: keep the atlas at most half full.
 	if grow {
@@ -272,28 +231,106 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	}
 	for (need*2 > a.W*a.H || size.X > a.W || size.Y > a.H) && a.Grow() {
 	}
-	pos, ok := a.Repack(rects)
-	if !ok {
+	if !repack(a, keep, a.W, a.H) {
 		a.Reset()
-		for k, e := range s.glyphs {
-			if e.OK && e.inColor() == color {
-				delete(s.glyphs, k)
-			}
-		}
-		s.clearFastGlyphs()
-		for k, e := range s.runs {
-			if e.inColor() == color {
-				delete(s.runs, k)
-			}
-		}
-		if !color {
-			clear(s.masks)
-		}
+		s.evictBefore(color, s.frame+1, s.frame+1) // the reset kept nothing
 		return
 	}
-	s.clearFastGlyphs()
+	s.evictBefore(color, since, s.frame)
+}
+
+// TrimAtlases gives back unused room between frames when a window goes
+// idle. Like MakeRoom, it moves glyphs in the atlases every window shares.
+func (s *System) TrimAtlases() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas} {
+		if len(a.Pix) > keptAtlasBytes {
+			s.trimAtlas(a)
+		}
+	}
+}
+
+func (s *System) trimAtlas(a *scene.Atlas) {
+	color := a == s.ColorAtlas
+	since := s.frame - min(s.frame, keptGlyphFrames)
+	last := s.frame - min(s.frame, 1) // EndFrame already advanced the clock.
+	keep, need := s.keptEntries(color, since, last)
+	// As in makeRoom, leave half the area for shelves. A long run may
+	// still need a wider atlas, so try larger sizes before giving up.
+	w, h := a.W, a.H
+	for w*h*a.BPP > keptAtlasBytes && need*2 <= (w/2)*(h/2) {
+		w, h = w/2, h/2
+	}
+	for ; w < a.W; w, h = w*2, h*2 {
+		if repack(a, keep, w, h) {
+			s.evictBefore(color, since, last)
+			return
+		}
+	}
+}
+
+// keptEntries returns recent glyphs and runs, the last frame's lasting
+// masks and their combined area, including padding.
+func (s *System) keptEntries(color bool, since, last uint64) ([]*atlasEntry, int) {
+	var keep []*atlasEntry
+	for _, e := range s.glyphs {
+		if e.OK && e.inColor() == color && e.used >= since {
+			keep = append(keep, e)
+		}
+	}
+	for _, e := range s.runs {
+		if e.inColor() == color && e.used >= since {
+			keep = append(keep, e)
+		}
+	}
+	if !color {
+		for _, e := range s.masks {
+			if e.used >= last {
+				keep = append(keep, e)
+			}
+		}
+	}
+	need := 0
+	for _, e := range keep {
+		need += (int(e.W) + 1) * (int(e.H) + 1)
+	}
+	return keep, need
+}
+
+// repack updates the cached coordinates only if all the bitmaps fit.
+func repack(a *scene.Atlas, keep []*atlasEntry, w, h int) bool {
+	rects := make([]image.Rectangle, len(keep))
 	for i, e := range keep {
-		e.X, e.Y = uint16(pos[i].X), uint16(pos[i].Y)
+		rects[i] = image.Rect(int(e.X), int(e.Y), int(e.X)+int(e.W), int(e.Y)+int(e.H))
+	}
+	pos, ok := a.Repack(rects, w, h)
+	for i, p := range pos {
+		keep[i].X, keep[i].Y = uint16(p.X), uint16(p.Y)
+	}
+	return ok
+}
+
+// evictBefore forgets entries left out of the repacked atlas.
+func (s *System) evictBefore(color bool, since, last uint64) {
+	s.clearFastGlyphs()
+	for k, e := range s.glyphs {
+		if e.OK && e.inColor() == color && e.used < since {
+			delete(s.glyphs, k)
+		}
+	}
+	for k, e := range s.runs {
+		if e.inColor() == color && e.used < since {
+			delete(s.runs, k)
+		}
+	}
+	if !color {
+		clear(s.transient)
+		for k, e := range s.masks {
+			if e.used < last {
+				delete(s.masks, k)
+			}
+		}
 	}
 }
 
@@ -371,7 +408,7 @@ func (s *System) glyphMiss(fe *glyphFastEntry, key glyphKey, scale float32, q, n
 		case key.shadow > 0:
 			g = derive(s, key.font, key.id, scale, float32(q)/float32(n), key.shade, hint, float32(key.shadow-1)/16)
 		default:
-			g = s.rasterize(key.font, key.id, scale, float32(q)/float32(n), key.shade, key.subpixel, hint)
+			g = s.rasterize(key, scale, float32(q)/float32(n), hint)
 		}
 		e = &atlasEntry{g, s.frame}
 		if s.failed == failed { // not left out of a full atlas
@@ -498,6 +535,7 @@ func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
 // place returns where the system's text stack draws a glyph of f whose pen
 // is at x: at position q of the n within a pixel, carry pixels right of
 // the pixel x is in.
+//
 //go:noinline
 func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
 	return s.placeScaled(f, uint32(scale*256+0.5), scale, subpixel, x)
@@ -567,14 +605,37 @@ func (s *System) engineGlyph(f *Font, id uint32, scale, dx float32, shade Shade,
 	return s.engine().glyph(f, id, scale, dx, shade, subpixel)
 }
 
-func (s *System) rasterize(f *Font, id uint32, scale, dx float32, shade Shade, subpixel, hint bool) GlyphImage {
-	b := s.engineGlyph(f, id, scale, dx, shade, subpixel, hint)
+func (s *System) clearRetryGlyphs() {
+	s.retryGlyphs = nil
+	s.retryBytes = 0
+}
+
+func (s *System) rasterize(key glyphKey, scale, dx float32, hint bool) GlyphImage {
+	var b bitmap
+	var cached bool
+	if s.rooms != 0 {
+		b, cached = s.retryGlyphs[key]
+	}
+	if !cached {
+		b = s.engineGlyph(key.font, key.id, scale, dx, key.shade, key.subpixel, hint)
+	}
 	if b.w <= 0 || b.h <= 0 || b.w > 2048 || b.h > 2048 {
 		return GlyphImage{}
 	}
 	inColor := b.color || b.subpixel
 	x, y, ok := s.alloc(inColor, b.w, b.h)
 	if !ok {
+		// The next paint needs the same pixels, but the engine may
+		// reuse them on its next call. Bound both the copies and the
+		// number of keys, even for a frame that never fits.
+		if !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
+			if s.retryGlyphs == nil {
+				s.retryGlyphs = make(map[glyphKey]bitmap)
+			}
+			b.pix = slices.Clone(b.pix)
+			s.retryGlyphs[key] = b
+			s.retryBytes += len(b.pix)
+		}
 		return GlyphImage{}
 	}
 	if inColor {
@@ -582,7 +643,7 @@ func (s *System) rasterize(f *Font, id uint32, scale, dx float32, shade Shade, s
 	} else {
 		s.MaskAtlas.Put(x, y, b.w, b.h, b.pix, b.w)
 	}
-	return GlyphImage{OK: true, Colored: b.color, Subpixel: b.subpixel, Thin: f.thin && !b.color,
+	return GlyphImage{OK: true, Colored: b.color, Subpixel: b.subpixel, Thin: key.font.thin && !b.color,
 		X: uint16(x), Y: uint16(y), W: uint16(b.w), H: uint16(b.h), Left: float32(b.left), Top: float32(b.top)}
 }
 

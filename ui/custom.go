@@ -208,37 +208,15 @@ func (el Element) Remove() {
 	}
 }
 
-// Access has fn tell assistive technology more of the element as it
-// reads the window, after what its role, label and state tell: a code
-// editor's text, its selection and where its lines show (Value,
-// SelStart, LineBoxes). fn runs as the tree is read; mark the element
-// with Relayout or Repaint as what it tells changes.
-func (el Element) Access(fn func(n *platform.AccessNode)) Element {
+// access has fn tell assistive technology more of the element as it
+// reads the window, after what its role, label, state and the app's
+// methods tell: the widgets of package ui and the hooks of the public
+// API (AccessText), on the node the backends get. fn runs as the tree is
+// read; mark the element with Repaint as what it tells changes. The last
+// call says what is told.
+func (el Element) access(fn func(n *platform.AccessNode)) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.x(id).access = fn
-	}
-	return el
-}
-
-// AccessChildren has fn add nodes inside the element for assistive
-// technology beyond its children, as a diff's side the lines in view,
-// each read as what it is: add appends a node under parent, its Parent
-// set. IDs must not be the engine's: mix the parent's ID with the
-// node's own, the same from frame to frame.
-func (el Element) AccessChildren(fn func(parent *platform.AccessNode, add func(platform.AccessNode))) Element {
-	if id := el.node(); id != 0 {
-		el.c.e.x(id).accessIn = func(t *platform.AccessTree, parent int) {
-			if parent < 0 {
-				return
-			}
-			p := t.Nodes[parent]
-			el.c.e.handle(func() {
-				fn(&p, func(n platform.AccessNode) {
-					n.Parent = parent
-					t.Nodes = append(t.Nodes, n)
-				})
-			})
-		}
 	}
 	return el
 }

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
@@ -660,6 +661,15 @@ func TestHistory(t *testing.T) {
 	src.Resize(20, 6)
 	src.Feed([]byte(lines(0, 10, "line ") + strings.Repeat("abcdefghij", 3) + "\r\n\x1b[1;31mred\x1b[0m\r\n> input\r\nstatus bar\x1b[1A\x1b[3G"))
 	h := src.History()
+	// An app connecting again can still be showing the old terminal.
+	src.ScrollToRow(2)
+	before := src.Viewport()
+	if !bytes.Equal(src.History(), h) {
+		t.Error("scrolling back changed the history")
+	}
+	if after := src.Viewport(); after != before {
+		t.Errorf("History moved the view from %+v to %+v", before, after)
+	}
 	dst, _ := New(Options{Conn: newPipe()})
 	defer dst.Close()
 	dst.Resize(20, 6)
@@ -689,6 +699,80 @@ func TestHistory(t *testing.T) {
 	alt.Feed([]byte("\x1b[?1049hfull screen"))
 	if h := alt.History(); len(h) != 0 {
 		t.Errorf("history of a full-screen program: %q", h)
+	}
+}
+
+// An export between an edit and the view's next frame must not take
+// that edit from the view, or show it before a synchronized update ends.
+func TestHistoryKeepsPendingOutput(t *testing.T) {
+	loadLib(t)
+	for _, held := range []bool{false, true} {
+		term, err := New(Options{Conn: newPipe(), NoBlink: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer term.Close()
+		tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+		defer tt.Close()
+		term.Feed([]byte("\x1b[?25lold"))
+		tt.Frame()
+		before := clone(tt.Image())
+		if held {
+			term.Feed([]byte("\x1b[?2026h"))
+		}
+		term.Feed([]byte("\rnew"))
+		if h := term.History(); !bytes.Contains(h, []byte("new")) {
+			t.Fatalf("history missed the edit: %q", h)
+		}
+		if held {
+			tt.Frame()
+			if !bytes.Equal(tt.Image().Pix, before.Pix) {
+				t.Error("the export exposed a held update")
+			}
+			term.Feed([]byte("\x1b[?2026l"))
+		}
+		tt.Frame()
+		if bytes.Equal(tt.Image().Pix, before.Pix) {
+			t.Errorf("the view missed the edit after History (held %v)", held)
+		}
+	}
+}
+
+// A Mirror's frames, as History, leave the view what it shows: the rows
+// the terminal marked changed, and the viewport where the user scrolled.
+func TestMirrorKeepsView(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe(), NoBlink: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	m, err := term.NewMirror()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+	defer tt.Close()
+	term.Feed([]byte("\x1b[?25lold"))
+	m.Frame()
+	tt.Frame()
+	before := clone(tt.Image())
+	term.Feed([]byte("\rnew"))
+	if f, _ := m.Frame(); !bytes.Contains(f, []byte("new")) {
+		t.Fatalf("the frame missed the edit: %q", f)
+	}
+	tt.Frame()
+	if bytes.Equal(tt.Image().Pix, before.Pix) {
+		t.Error("the view missed the edit after a Mirror's frame")
+	}
+
+	term.Feed([]byte(strings.Repeat("\r\nmore", 40)))
+	term.ScrollToRow(3)
+	view := term.Viewport()
+	m.Frame()
+	if after := term.Viewport(); after != view {
+		t.Errorf("a Mirror's frame moved the view from %+v to %+v", view, after)
 	}
 }
 

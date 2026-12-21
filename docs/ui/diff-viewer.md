@@ -321,9 +321,9 @@ lines `ui.RoleText`. Separators and hunk action buttons are labeled in the
 window's language:
 
 ```go
-for _, a := range tt.Access().Nodes {
+for _, a := range tt.AccessAll() {
 	if a.Role == ui.RoleInsertion {
-		fmt.Println("added:", a.Description, a.Label)
+		fmt.Println("added:", a.Description, a.Name)
 	}
 }
 ```

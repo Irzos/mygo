@@ -16,6 +16,87 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+type fullscreenTestHandler struct{ platform.WindowHandler }
+
+func (fullscreenTestHandler) EnteredFullScreen() {}
+func (fullscreenTestHandler) LeftFullScreen()    {}
+
+func TestFullscreenWithoutEval(t *testing.T) {
+	// A page's content security policy can forbid new Function even for
+	// an empty body. Record the attempt without logging inside the JS
+	// callback (go test -v writes synchronously via fsCall, which would
+	// deadlock inside a synchronous syscall/js callback).
+	g := js.Global()
+	fn := g.Get("Function")
+	constructed := false
+	eval := js.FuncOf(func(js.Value, []js.Value) any {
+		constructed = true
+		return fn.Get("prototype")
+	})
+	defer eval.Release()
+	g.Set("Function", g.Get("Proxy").New(fn, map[string]any{"construct": eval, "apply": eval}))
+	defer g.Set("Function", fn)
+
+	var handler js.Value
+	catch := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		handler = args[0]
+		return nil
+	})
+	defer catch.Release()
+	promise := js.FuncOf(func(js.Value, []js.Value) any {
+		return map[string]any{"catch": catch}
+	})
+	defer promise.Release()
+
+	checkHandler := func(name string) {
+		t.Helper()
+		if constructed {
+			t.Errorf("%s: constructed a function from a string", name)
+			constructed = false
+		}
+		if handler.Type() != js.TypeFunction || !handler.Invoke("denied").IsUndefined() {
+			t.Errorf("%s: expected a no-op rejection handler", name)
+		}
+		handler = js.Undefined()
+	}
+
+	el := js.ValueOf(map[string]any{"requestFullscreen": promise})
+	w := window{h: fullscreenTestHandler{}, el: el}
+	w.SetFullScreen(true)
+	checkHandler("requestFullscreen")
+
+	if g.Get("document").IsUndefined() {
+		g.Set("document", map[string]any{"fullscreenElement": el, "exitFullscreen": promise})
+		defer g.Delete("document")
+		w.SetFullScreen(false)
+		checkHandler("exitFullscreen")
+	}
+
+	if nav := g.Get("navigator"); !nav.IsUndefined() {
+		obj := g.Get("Object")
+		origDesc := obj.Call("getOwnPropertyDescriptor", nav, "clipboard")
+		obj.Call("defineProperty", nav, "clipboard", map[string]any{
+			"value":        map[string]any{"writeText": promise},
+			"configurable": true,
+		})
+		defer func() {
+			if origDesc.IsUndefined() {
+				nav.Delete("clipboard")
+			} else {
+				obj.Call("defineProperty", nav, "clipboard", origDesc)
+			}
+		}()
+		clipboard{b: &Backend{}}.WriteText("hello")
+		checkHandler("clipboard.writeText")
+	}
+
+	// A real rejected promise settles cleanly without an unhandled rejection.
+	ignoreRejection(g.Get("Promise").Call("reject", "denied"))
+	if constructed {
+		t.Error("ignoreRejection: constructed a function from a string")
+	}
+}
+
 func TestKeyOf(t *testing.T) {
 	for _, tc := range []struct {
 		key, code string
@@ -425,6 +506,65 @@ func TestWheelPreventDefault(t *testing.T) {
 	}
 }
 
+// Shift+Insert pastes as Ctrl+V does: the content gets no key, and the
+// browser goes on to its paste event, which brings the clipboard's text
+// (surface.paste). Ctrl+Insert and Shift+Delete go to the content, which
+// copies and cuts, as other keys with a name do.
+func TestCUAClipboardKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		key         string
+		shift, ctrl bool
+		capture     bool
+		wantKey     platform.Key
+		wantPrevent bool
+	}{
+		{name: "Shift+Insert", key: "Insert", shift: true},
+		{name: "Ctrl+V", key: "v", ctrl: true},
+		{name: "Shift+Insert with keys captured", key: "Insert", shift: true, capture: true, wantKey: platform.KeyInsert, wantPrevent: true},
+		{name: "Ctrl+Insert", key: "Insert", ctrl: true, wantKey: platform.KeyInsert, wantPrevent: true},
+		{name: "Shift+Delete", key: "Delete", shift: true, wantKey: platform.KeyDelete, wantPrevent: true},
+		{name: "Insert", key: "Insert", wantKey: platform.KeyInsert, wantPrevent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &wheelTestHandler{take: true}
+			s := &surface{w: &window{b: &Backend{}, h: h}, capture: tc.capture}
+			prevented := false
+			preventFn := js.FuncOf(func(js.Value, []js.Value) any {
+				prevented = true
+				return nil
+			})
+			defer preventFn.Release()
+			code := tc.key
+			if code == "v" {
+				code = "KeyV"
+			}
+			e := js.Global().Get("Object").New()
+			e.Set("key", tc.key)
+			e.Set("code", code)
+			e.Set("shiftKey", tc.shift)
+			e.Set("ctrlKey", tc.ctrl)
+			e.Set("altKey", false)
+			e.Set("metaKey", false)
+			e.Set("isComposing", false)
+			e.Set("keyCode", 0)
+			e.Set("repeat", false)
+			e.Set("preventDefault", preventFn)
+			s.key(e, true)
+			got := platform.KeyUnknown
+			if h.called && h.event.Kind == platform.KeyPressed {
+				got = h.event.Key
+			}
+			if got != tc.wantKey {
+				t.Errorf("the content got key %v, want %v", got, tc.wantKey)
+			}
+			if prevented != tc.wantPrevent {
+				t.Errorf("preventDefault = %v, want %v", prevented, tc.wantPrevent)
+			}
+		})
+	}
+}
+
 // The backend of a browser says so, and answers the check an app makes with
 // errors.Is to find out whether a call it can live without is worth making.
 func TestErrorsAreUnsupported(t *testing.T) {
@@ -522,5 +662,30 @@ func TestToStraightRGBA(t *testing.T) {
 func TestMainBeforeInit(t *testing.T) {
 	if New().IsMainThread() {
 		t.Error("a goroutine other than main passes for the main thread before Init")
+	}
+}
+
+// A window showing takes away the spinner of mygo build's page
+// (#mygo-loading), which it would cover still turning, and which screen
+// readers would read as loading for as long as the app runs.
+func TestShowDropsLoading(t *testing.T) {
+	g := js.Global()
+	doc := g.Get("document")
+	defer g.Set("document", doc)
+	removed := 0
+	remove := js.FuncOf(func(js.Value, []js.Value) any { removed++; return nil })
+	defer remove.Release()
+	byID := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if args[0].String() == "mygo-loading" && removed == 0 {
+			return map[string]any{"remove": remove}
+		}
+		return nil
+	})
+	defer byID.Release()
+	g.Set("document", map[string]any{"getElementById": byID})
+	dropLoading()
+	dropLoading()
+	if removed != 1 {
+		t.Errorf("the spinner was removed %d times, want once", removed)
 	}
 }

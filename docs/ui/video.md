@@ -193,7 +193,7 @@ not import it link none of it.
 | -------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | macOS    | AVFoundation (`AVPlayer`), decoding with VideoToolbox          | `CVPixelBuffer`s in NV12 backed by IOSurfaces, which Metal wraps as textures: no copy                                  |
 | Windows  | Media Foundation (`IMFMediaEngine`), decoding with DXVA        | textures in BGRA the engine converts into on its own Direct3D device and shares with the window's: a copy on the GPU   |
-| Linux    | GStreamer 1.x (`playbin`), decoding with VA-API where installed | NV12 planes, 1.5 bytes a pixel, which OpenGL uploads as they are and the shader converts                               |
+| Linux    | GStreamer 1.x (`playbin`), decoding with VA-API where installed | DMA-BUFs in NV12 from a decoder on the GPU (GStreamer 1.24 and later), which Vulkan imports: no copy; otherwise NV12 planes, 1.5 bytes a pixel, which the renderer uploads as they are and the shader converts |
 | Browsers | the video element                                             | the element, which WebGL uploads GPU to GPU                                                                            |
 
 `video.Open` opens a file, `video.OpenURL` a `file:`, `http:` or `https:`
@@ -350,6 +350,21 @@ an M-series Mac, where `Frame` every 3 s takes 6 s. On macOS and iOS the
 samples are read as stored and VideoToolbox decodes the keyframes; on
 Windows and Linux, `Keyframes` gives `Frame`'s pictures every
 `KeyframeSpacing` (2 s) instead.
+
+`ReaderOptions{Software: true}` decodes on the CPU rather than the GPU,
+for pictures that must come out right more than fast, such as thumbnails
+kept for later, or to read a file again after hardware decoding failed:
+some GPUs under heavy load give corrupt pictures without an error. It
+takes effect on Windows (no Direct3D device, no hardware transforms) and
+Linux (software decoders only, GStreamer 1.18 and later); AVFoundation
+chooses its decoder itself, so on macOS and iOS it changes nothing.
+
+On Windows each reader decodes in hardware on its own Direct3D 11 device.
+If the GPU is reset or removed while a picture decodes (as Windows does
+to a GPU that stops responding), `Frame` and `Keyframes` return an error
+wrapping `ErrDeviceLost` rather than a picture that may be noise; the next
+`Frame` decodes on a new device. Reading again with `Software` set avoids
+the GPU altogether.
 
 Readers decode with the system's framework, as players do, and read the
 formats its players play: AVFoundation's `AVAssetReader` on macOS and

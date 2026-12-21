@@ -636,6 +636,7 @@ type Terminal struct {
 	// program's synchronized update (mode 2026) holds.
 	rmu       sync.Mutex
 	rs        *vt.RenderState
+	rsStale   bool // rs needs a full copy (mu and rmu; see shareDirty)
 	held      bool
 	heldSince time.Time
 
@@ -1538,12 +1539,44 @@ func (t *Terminal) viewResize(s gridSize) func(int, int) {
 	return nil
 }
 
+// shareDirty is called with t.mu held before a render state of its own
+// reads the terminal (History, a Mirror's frame). The first render state
+// to update takes the rows the terminal marked changed, and the view's
+// would miss them: it takes them now, or, while a synchronized update
+// holds its frame, copies the terminal whole on its next update.
+func (t *Terminal) shareDirty() {
+	t.rmu.Lock()
+	defer t.rmu.Unlock()
+	switch {
+	case t.rs == nil:
+	case t.held || t.rsStale:
+		t.rsStale = true
+	default:
+		t.rs.Update(t.term)
+	}
+}
+
+// stateForUpdate returns the view's render state with mu and rmu held: a
+// new one, which copies the terminal whole, when another render state
+// took the rows it needed while a synchronized update held its frame,
+// kept until now as that frame showed.
+func (t *Terminal) stateForUpdate() *vt.RenderState {
+	if t.rsStale {
+		if rs, err := vt.NewRenderState(); err == nil {
+			t.rs.Free()
+			t.rs = rs
+			t.rsStale = false
+		}
+	}
+	return t.rs
+}
+
 // renderHold starts or ends a program's synchronized update, during which
 // frames show the screen as it was when it started; t.mu is held.
 func (t *Terminal) renderHold(held bool) {
 	t.rmu.Lock()
 	if held && t.rs != nil {
-		t.rs.Update(t.term)
+		t.stateForUpdate().Update(t.term)
 		t.heldSince = time.Now()
 	}
 	t.held = held

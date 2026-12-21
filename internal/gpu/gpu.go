@@ -978,7 +978,8 @@ func (b *Builder) batchRun(start, count int, image uintptr, sc Scissor, class Cl
 	n := len(b.Batches)
 	same := n > 0 && b.Batches[n-1].Scissor == sc && b.Batches[n-1].Effect == nil && !b.Batches[n-1].Hole &&
 		b.Batches[n-1].Opaque == b.opaque && b.Batches[n-1].ClipMask == b.preparedMask && b.Batches[n-1].Class == class &&
-		!(image != 0 && b.Batches[n-1].Image != 0 && b.Batches[n-1].Image != image)
+		!(image != 0 && b.Batches[n-1].Image != 0 && b.Batches[n-1].Image != image) &&
+		!(class == ClassGeneral && b.Classes && !b.NoClasses && (image != 0) != (b.Batches[n-1].Image != 0))
 	if same {
 		// Instances with and without continuous corners share a batch, with the
 		// code of those that need more.
@@ -1164,15 +1165,14 @@ const shareMax = shadowSplitMin
 // shade the fragments of the quad beyond the clip's too, at no coverage:
 // only where they are few (shareMax), as a label's within its row, not a
 // list's content scrolled in its viewport.
+//
+// Whatever the clips, an instance not transformed whose quad lies within
+// sc has nothing of it cut by sc either (#4134): a row's label within the
+// row, which a scrolled list's viewport cuts, so that its clip reaches out
+// of the scissor rectangle the viewport gives it.
 func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scissor {
 	frame := b.stack[0].scissor
-	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 ||
-		continuous(in.ClipRadii) {
-		return sc
-	}
-	c := in.Clip
-	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
-		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 {
 		return sc
 	}
 	// The pixels of the quad, as the vertex shader grows it, and those a
@@ -1189,6 +1189,17 @@ func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scisso
 	}
 	quad := Scissor{int32(math.Floor(float64(max(r.X, -1e6)))), int32(math.Floor(float64(max(r.Y, -1e6)))),
 		int32(math.Ceil(float64(min(r.X+r.W, 1e6)))), int32(math.Ceil(float64(min(r.Y+r.H, 1e6))))}.intersect(frame)
+	if !m.Set && quad.intersect(sc) == quad {
+		return frame
+	}
+	if continuous(in.ClipRadii) {
+		return sc
+	}
+	c := in.Clip
+	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
+		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+		return sc
+	}
 	if quad.area()-quad.intersect(sc).area() > shareMax {
 		return sc
 	}

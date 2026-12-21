@@ -231,7 +231,7 @@ func TestDialog(t *testing.T) {
 		t.Error("Tab left the dialog")
 	}
 	tt.Key(0, KeyN)
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Behind" {
 			t.Error("assistive technology sees behind the dialog")
 		}
@@ -376,7 +376,7 @@ func TestTooltipInnermostAndDisabled(t *testing.T) {
 	if tt.HasText("Stage changes to commit them") {
 		t.Error("a press left the tip")
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Commit" && n.Role == RoleButton && n.Description != "Stage changes to commit them" {
 			t.Errorf("Commit's description is %q", n.Description)
 		}

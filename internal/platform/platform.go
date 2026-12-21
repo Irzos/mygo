@@ -548,6 +548,10 @@ type WindowOptions struct {
 	// Autoplay lets the page play audible media without a user gesture
 	// (mygo.PageOptions.Autoplay).
 	Autoplay bool
+	// HighRefreshRate lets WebKit follow the display's refresh rate above
+	// 60 Hz instead of preferring updates near 60 FPS
+	// (mygo.PageOptions.HighRefreshRate).
+	HighRefreshRate bool
 	// PictureInPicture lets the page's videos go into picture in picture
 	// (macOS, WebKit's private _allowsPictureInPictureMediaPlayback);
 	// WebView2 lets them already, and WebKitGTK has none.
@@ -1140,6 +1144,11 @@ type WindowHandler interface {
 	// backend describes its menu only while it does.
 	ContextMenu(m *ContextMenu) ContextMenuResponse
 	HandlesContextMenu() bool
+	// FileChooser asks how to answer a page's <input type="file"> request,
+	// and HandlesFileChooser whether to ask at all: a backend intercepts
+	// file choosers only while it does.
+	FileChooser(req FileChooserRequest) FileChooserResponse
+	HandlesFileChooser() bool
 
 	// SurfaceEvent delivers input on the window's Surface, and changes of
 	// it. For FileDragOver and FileDrop it reports whether the content
@@ -1598,7 +1607,8 @@ const (
 )
 
 // FontRendering is how the desktop's settings say to rasterize text, as
-// GTK's gtk-xft settings: each field is "" for the default, or unknown.
+// GTK has its labels rasterize it: each string is "" for the default, or
+// unknown.
 type FontRendering struct {
 	// Antialias is "none", "gray" or "subpixel".
 	Antialias string
@@ -1607,6 +1617,10 @@ type FontRendering struct {
 	// Subpixels is the order of the screen's subpixels: "rgb", "bgr",
 	// "vrgb" or "vbgr".
 	Subpixels string
+	// HintMetrics fits the metrics of fonts to whole pixels and puts
+	// glyphs on whole pixels, as GTK 3 did; GTK 4 lays text out unhinted
+	// unless its settings say otherwise.
+	HintMetrics bool
 }
 
 // PDFOptions configures Window.PrintToPDF; lengths are in inches.
@@ -1693,6 +1707,36 @@ type Network interface {
 // no secret for the service and account.
 var ErrSecretNotFound = errors.New("mygo: secret not found")
 
+// ErrSecretCanceled is what Secrets.Secret fails with when the user
+// dismissed the system's prompt of a secret stored with a presence.
+var ErrSecretCanceled = errors.New("mygo: secret: the user canceled")
+
+// ErrSecretInvalidated is what Secrets.Secret fails with when the secret
+// can no longer be read: its presence was SecretPresenceBiometry and the
+// enrolled biometry changed, or, on Android, the screen lock was removed
+// or the item came from another device's backup.
+var ErrSecretInvalidated = errors.New("mygo: secret: no longer readable on this device")
+
+// SecretPresence is who must confirm they are there for a secret to be
+// read (mygo.SecretPresence).
+type SecretPresence int
+
+const (
+	SecretPresenceNone SecretPresence = iota
+	// SecretPresenceUser: biometry or the device's passcode.
+	SecretPresenceUser
+	// SecretPresenceBiometry: biometry as enrolled when the secret was
+	// stored.
+	SecretPresenceBiometry
+)
+
+// SecretOptions is how a secret is stored (mygo.SecretOptions). The core
+// sets ThisDeviceOnly with a presence.
+type SecretOptions struct {
+	ThisDeviceOnly bool
+	Presence       SecretPresence
+}
+
 // Secrets keeps small secrets in the system's credential store: the
 // Keychain on macOS, the Secret Service on Linux (through libsecret) and
 // the Credential Manager on Windows. A secret is identified by a service,
@@ -1702,9 +1746,15 @@ var ErrSecretNotFound = errors.New("mygo: secret not found")
 // and they may block while the system asks the user, e.g. to unlock the
 // keyring: the core never calls them on the main thread of a running app.
 type Secrets interface {
-	SetSecret(service, account string, secret []byte) error
-	// Secret fails with ErrSecretNotFound when there is none.
-	Secret(service, account string) ([]byte, error)
+	// SetSecret replaces what the store has for service and account with a
+	// secret stored as options say, and fails with ErrUnsupported for
+	// options the store can't keep.
+	SetSecret(service, account string, secret []byte, options SecretOptions) error
+	// Secret fails with ErrSecretNotFound when there is none. Reading a
+	// secret stored with a presence shows the system's prompt with prompt,
+	// the reason, or the system's own words when empty, and fails with
+	// ErrSecretCanceled when the user dismisses it.
+	Secret(service, account, prompt string) ([]byte, error)
 	// DeleteSecret succeeds when there is no secret to delete.
 	DeleteSecret(service, account string) error
 }

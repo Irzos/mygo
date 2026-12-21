@@ -23,9 +23,22 @@ go build -tags e2e -o app .
 MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
-只有当 `MYGO_AUTOMATION` 指定了套接字路径时，它才会监听；否则什么都不做。它在应用就绪后（`App.WhenReady`）才开始监听，因此从不运行应用的进程、或 `main` 在 `App.Run` 之前做的检查，都不会留下套接字；在此之前打开的窗口仍然可以被操作。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
+在桌面上，留空 `MYGO_AUTOMATION`，以后就能找到这个应用，即使你是双击启动的。像上面那样显式指定地址的应用不会出现在列表里。
+
+```sh
+./app &
+mygo-automation list
+mygo-automation open --pid 1234 --session work # use the PID from list
+mygo-automation windows --session work
+```
+
+`list` 显示每个运行实例的 PID、应用名称、工作目录、可执行文件和启动时间。`list --json` 输出数组，字段为 `pid`、`name`、`cwd`、`executable` 和 `started`（UTC）。用 `open --pid` 选择实例，或用 `open --socket` 指定地址。两个选项都省略时，`open` 读取 `MYGO_AUTOMATION`。即使后来其他进程复用了这个 PID，会话仍保留原来实例的套接字。
+
+它在应用就绪后（`App.WhenReady`）才开始监听，因此从不运行应用的进程、或 `main` 在 `App.Run` 之前做的检查，都不会留下套接字；在此之前打开的窗口仍然可以被操作。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
 
 应用退出时没有关闭套接字，留在该路径上的套接字会被替换；但另一个应用正在监听的套接字不会被替换，不是套接字的文件也不会。应用退出时会删除自己的套接字。
+
+如果需要在没有显示服务器的 CI 中运行构建好的二进制文件，可以在同一个带构建标签的文件中、在 `App.Run` 之前调用 `apptest.Install`（见[测试](../native.md#测试)）：`App.Run` 会在假桌面上运行，泵送事件并按 60 Hz 绘制请求的帧，直到应用退出。
 
 
 ## 在手机上
@@ -73,10 +86,11 @@ adb forward tcp:9000 localabstract:app
 | `timeout` | `idle` 等待超过 `timeout`，已超时。 |
 | `failed` | 应用无法完成，例如脚本抛出异常。 |
 
-除 `windows` 外，每个方法都接受一个 `window`，即 `windows` 列出的 ID；省略时取获得焦点的窗口，没有则取第一个窗口。坐标和尺寸以 DIP 为单位，相对于窗口的内容，元素的边界也是如此。
+除 `instance` 和 `windows` 外，每个方法都接受一个 `window`，即 `windows` 列出的 ID；省略时取获得焦点的窗口，没有则取第一个窗口。坐标和尺寸以 DIP 为单位，相对于窗口的内容，元素的边界也是如此。
 
 | 方法 | 参数 | 结果 |
 | --- | --- | --- |
+| `instance` | | `{pid, started}` （仅可发现的实例） |
 | `windows` | | `{windows: [{id, title, kind, url?, bounds, contentBounds, focused, visible}]}` |
 | `tree` | `window` | `{window, focus?, nodes: [...], announcements?}` |
 | `act` | `window`, `id` 或 `key`, `action`, `text?`, `from?`, `to?` | `{}` |
@@ -298,7 +312,9 @@ Do not probe first with --help or --version. Only if the command is missing, ins
 
 ## 安全
 
-任何打开套接字的人都能像应用的用户一样驱动应用，并在其页面中运行脚本：不要把插件放进对外发布的构建版本中。`mygo-automation` 与其他客户端一样只是套接字的客户端：它不添加监听器，只连接正在监听的应用。它需要两层主动启用：应用只在导入它时才链接它（构建标签让这仅限于测试构建），并且只在设置了 `MYGO_AUTOMATION` 时才监听。不含检查器的构建无论导入了什么都会把它排除。
+任何打开套接字的人都能像应用的用户一样驱动应用，并在其页面中运行脚本：不要把插件放进对外发布的构建版本中。`mygo-automation` 与其他客户端一样只是套接字的客户端：它不添加监听器，只连接正在监听的应用。在带有检查器的桌面构建中，导入插件就会启用自动化。用构建标签限制导入范围。不含检查器的构建无论导入了什么都会把它排除。
+
+发现记录位于 `mygo-automation` 目录中，其上级目录在 Linux 上为 `$XDG_RUNTIME_DIR`（未设置时使用用户缓存目录），在 macOS 上为 `~/Library/Caches`，在 Windows 上为 `%LOCALAPPDATA%`。套接字通常与记录放在一起。如果 macOS 或 Linux 上的路径过长，只有套接字会改用 `/tmp/mygo-automation-<uid>`。在 Unix 上，所用目录必须属于当前用户，权限为 `0700`，记录文件的权限为 `0600`。在 Windows 上，如果目录向当前用户、LocalSystem 和 Administrators 以外的账户或组授予访问权限，发现功能会拒绝使用该目录。只有应用会创建目录。应用退出时会删除自己的记录。`list` 和 `open --pid` 都会向监听器核对 PID 和启动时间，并清理过期记录。
 
 套接字只属于该用户：在 macOS 和 Linux 上以 `0600` 模式创建；在 Windows 上，套接字的文件没有模式，因此沿用其所在目录的访问控制列表，在用户的配置目录和临时目录中，该目录只有用户自己能访问。把它放在只有该用户可写的目录中，不要放在与他人共享的目录里。
 

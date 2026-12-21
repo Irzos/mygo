@@ -77,6 +77,9 @@ type frameSlot struct {
 	// garbage is what frames before this one may read, freed once it is
 	// done.
 	garbage []*vkImage
+	// held are the frames of video in DMA-BUFs the frame reads, which it
+	// releases once done (video.go).
+	held []scene.DMABUFHolder
 	// sets holds the batches' descriptor sets of the frame, by what they
 	// bind.
 	sets map[[3]uintptr]uintptr
@@ -173,6 +176,11 @@ type Renderer struct {
 	empty    *vkImage
 	images   map[uint64]*texture
 	canvases map[uint64]*canvasTexture
+	// videos are the frames of video in DMA-BUFs imported, by their ID,
+	// and foreign those of them the frame being recorded acquired from
+	// their decoder (video.go).
+	videos  map[uint64]*videoImport
+	foreign []*vkImage
 	// blurred are the images of the images the frame draws blurred, the
 	// first used of them, and blurTmp those their passes go through.
 	blurred []*vkImage
@@ -300,6 +308,11 @@ func (r *Renderer) waitSlot(i int) error {
 	}
 	clear(s.garbage)
 	s.garbage = s.garbage[:0]
+	for _, h := range s.held {
+		h.Release()
+	}
+	clear(s.held)
+	s.held = s.held[:0]
 	for _, m := range s.modules {
 		call(r.d.vk.destroyShaderModule, r.d.dev, m, 0)
 	}
@@ -385,6 +398,7 @@ func (r *Renderer) end() error {
 	s := &r.slots[r.inUse]
 	d := r.d
 	r.slot = (r.inUse + 1) % ringSize
+	r.releaseForeign()
 	if err := check("vkEndCommandBuffer", call(d.vk.endCommandBuffer, s.cb)); err != nil {
 		r.err = err
 		return err
@@ -547,11 +561,19 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		}
 		return 0
 	}
-	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && (s.Planes[1].Pix != nil || s.DMABUF != nil) {
 		if img.W > r.d.maxImage || img.H > r.d.maxImage {
 			return 0 // a frame of video larger than images can be
 		}
-		return r.planesTexture(img, s)
+		if s.DMABUF == nil {
+			return r.planesTexture(img, s)
+		}
+		if importVideo != nil {
+			if view := importVideo(r, img, s); view != 0 {
+				return view
+			}
+		}
+		// It could not be imported: its pixels, as an image's.
 	}
 	// An image larger than images can be goes to a smaller one.
 	w, h := gpu.TextureSize(img.W, img.H, r.d.maxImage)
@@ -638,6 +660,9 @@ func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
 // chromaTexture returns the view of the chroma of a frame of video in
 // NV12, after imageTexture returned that of its luma, or 0.
 func (r *Renderer) chromaTexture(img *scene.Image) uintptr {
+	if s := img.Surface; s != nil && s.DMABUF != nil {
+		return r.dmabufChroma(s.DMABUF)
+	}
 	if t := r.images[img.ID()]; t != nil && t.chroma != nil {
 		return t.chroma.view
 	}
@@ -1401,6 +1426,11 @@ func (r *Renderer) sweep() {
 			delete(r.canvases, key)
 		}
 	}
+	for id, v := range r.videos {
+		if r.frame-v.frame > 240 {
+			r.dropVideo(id, v)
+		}
+	}
 }
 
 // releaseImages frees what the frames use, but the device's: the next
@@ -1418,6 +1448,11 @@ func (r *Renderer) releaseImages() {
 		r.destroyImage(t.im)
 		t.b.Release()
 		delete(r.canvases, key)
+	}
+	for id, v := range r.videos {
+		r.destroyImage(v.luma)
+		r.destroyImage(v.chroma)
+		delete(r.videos, id)
 	}
 	for _, im := range r.blurred {
 		r.destroyImage(im)

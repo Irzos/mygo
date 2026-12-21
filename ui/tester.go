@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 )
@@ -222,6 +223,9 @@ func watchGraph() {
 	reportStatic = reportStaticEffect
 }
 
+// treeHook sets uihook.Tree once.
+var treeHook sync.Once
+
 // NewTester makes view in a window of width×height DIPs, and lays out and
 // paints its first frame.
 func NewTester(view func(), width, height float32) *Tester {
@@ -237,8 +241,13 @@ func newTesterWith(setup func(h *testHost), view func(), width, height float32) 
 // o are the window's settings from the first frame (NewTesterWith).
 func newTester(setup func(h *testHost), view func(), width, height float32, o TesterOptions) *Tester {
 	watchGraph()
+	treeHook.Do(func() {
+		// The module's own tests read the nodes the backends get.
+		uihook.Tree = func(t any) *platform.AccessTree { return t.(*Tester).accessTree() }
+	})
 	// The language of the Tester before, which the app's catalogs said.
 	i18nlink.TesterLocale.Store(nil)
+	lastLanguage = ""
 	h := &testHost{native: true}
 	if setup != nil {
 		setup(h)
@@ -945,7 +954,11 @@ func (t *Tester) CloseMenu() {
 // t.Cleanup(tt.Close), to free it at once, where the view holds on to
 // something that lives on, as a signal of the app's. The Tester is not
 // used after.
-func (t *Tester) Close() { t.e.close() }
+func (t *Tester) Close() {
+	t.e.close()
+	t.h.last = nil
+	t.h.damage = nil
+}
 
 // Texts returns the texts the window shows and the labels of its
 // elements (Element.Label), in tree order, an element's label before
@@ -1030,8 +1043,9 @@ func (t *Tester) Checked(s string) bool {
 	return id != 0 && t.e.n(id).state&stateChecked != 0
 }
 
-// Access returns what assistive technology reads of the window.
-func (t *Tester) Access() *platform.AccessTree { return t.e.windowAccess(t.e.accessTree()) }
+// accessTree returns what assistive technology reads of the window, as
+// the backends get it: Tester.AccessAll is what tests outside ui read.
+func (t *Tester) accessTree() *platform.AccessTree { return t.e.windowAccess(t.e.accessTree()) }
 
 // UseScreenReader has the window read by a screen reader from now on, as
 // a window is once assistive technology asks for its tree: the frames

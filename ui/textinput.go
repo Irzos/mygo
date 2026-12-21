@@ -164,7 +164,9 @@ type TextInputElement struct {
 }
 
 // Placeholder shows v while the input is empty. Given a function, signal
-// or memo, it follows it, as a placeholder in the app's language:
+// or memo, it follows it, as a placeholder in the app's language. The
+// last call says what shows: an earlier one, as a SearchField's own
+// Search, no longer does as its value changes.
 //
 //	ui.TextInput(name).Placeholder(func() string { return msgs().YourName() })
 func (t *TextInputElement) Placeholder[V StringValue](v V) *TextInputElement {
@@ -188,9 +190,10 @@ func (t *TextInputElement) OnSubmit(fn func()) *TextInputElement {
 // focus. One left goes on as it would without fn.
 //
 // fn sees the keys that type no text: those with Cmd or Ctrl, and Enter,
-// Tab, Escape, Backspace, Delete, the arrows and the other keys that move
-// the caret. While an input method composes, its keys are its own. A
-// chat's composer sends with Enter, and breaks the line with Shift+Enter:
+// Tab, Escape, Backspace, Delete, Insert, the arrows and the other keys
+// that move the caret. While an input method composes, its keys are its
+// own. A chat's composer sends with Enter, and breaks the line with
+// Shift+Enter:
 //
 //	ui.TextArea(draft).OnTextKey(func(k ui.TextKey) bool {
 //		if k.Key != ui.KeyEnter || k.Mods != 0 {
@@ -237,7 +240,9 @@ func (t *TextInputElement) ReplaceText(start, end int, s string) *TextInputEleme
 
 // Composing reports whether an input method composes text in the input,
 // as Pinyin before a candidate is chosen: its value holds the text once
-// composed. Keys typed meanwhile are the input method's, as Enter
+// composed, or once the focus leaves, which commits it as it is before
+// the element's OnFocus(false) and the OnClick of a button that took the
+// focus run. Keys typed meanwhile are the input method's, as Enter
 // choosing a candidate: they submit nothing and press no shortcut. A
 // binding, memo or effect reading it runs again as composing starts or
 // ends.
@@ -347,9 +352,25 @@ func (t *TextInputElement) AutoComplete(kind AutoComplete) *TextInputElement {
 
 // bindPlaceholder shows v in el's empty input, following it.
 func (ed *textEdit) bindPlaceholder[V StringValue](el Element, v V) {
+	bindLastPlaceholder(el, v, ed.setPlaceholder)
+}
+
+// bindLastPlaceholder binds v to set, el's placeholder, until a later
+// call binds another: the last Placeholder call says what shows, as the
+// last Label call names an element, so that an earlier one's binding, as
+// a search field's own Search, writes nothing as the language changes.
+func bindLastPlaceholder[V StringValue](el Element, v V, set func(string)) {
+	id := el.node()
+	if id == 0 {
+		return
+	}
+	e := el.c.e
+	x := e.x(id)
+	x.placeholderBy++
+	by := x.placeholderBy
 	bindString(v, func(s string) {
-		if el.node() != 0 {
-			ed.setPlaceholder(s)
+		if el.node() != 0 && e.x(id).placeholderBy == by {
+			set(s)
 		}
 	})
 }

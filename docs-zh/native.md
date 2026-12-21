@@ -464,6 +464,24 @@ token, err := mygo.Secrets.Service("MyApp").Get("refresh-token")
 
 机密能防的是其他用户和被盗磁盘，而不是同一用户的其他应用：macOS 在另一个应用读取它们之前会询问用户，重新构建的应用没有用相同身份签名时也会询问；Linux 和 Windows 则允许它们读取。`mygo dev` 用用户的 Apple Development 身份为每次构建签名，因此“始终允许”在多次重新构建后依然有效；以 ad hoc 方式签名的应用，例如没有可用身份时，或使用 `-sign -`、`go run` 时，在每次构建后都会被再次询问。
 
+### 只属于本设备及其用户的机密
+
+`Set` 接受 `mygo.SecretOptions`：`ThisDeviceOnly` 让机密不会同步到用户的其他设备，在 iOS、macOS 和 Android 上也不会通过备份或迁移恢复到另一台设备上（在 Linux 和 Windows 上机密留在这台电脑上，但可能随用户配置文件的备份一起被恢复到另一台电脑）；`Presence`（`SecretPresenceUser`：生物识别或设备密码；`SecretPresenceBiometry`：保存时已登记的生物识别）让系统只在它自己的提示通过后才交出机密，有 presence 时也隐含 `ThisDeviceOnly`。读取时的理由由 `Secrets.Prompt` 给出：
+
+```go
+err := mygo.Secrets.Set("signing-key", key, mygo.SecretOptions{Presence: mygo.SecretPresenceBiometry})
+
+key, err := mygo.Secrets.Prompt("Sign the release").Get("signing-key")
+switch {
+case errors.Is(err, mygo.ErrSecretCanceled):
+	// The user dismissed the prompt: offer to try again.
+case errors.Is(err, mygo.ErrSecretInvalidated):
+	// Fingers or faces changed since it was stored: no one can read it.
+}
+```
+
+`Set` 从不显示 presence 的提示（在 macOS 上，修改另一个应用或签名不同的构建保存在登录钥匙串中的项时，它可能像 `Get` 一样询问用户）。设备无法确认用户时（没有设备密码，Android 上没有屏幕锁，或者 `SecretPresenceBiometry` 没有登记生物识别），带 presence 的 `Set` 会失败，错误信息说明“can't confirm the user”，不是 `ErrSecretCanceled`、`ErrSecretInvalidated` 或 `errors.ErrUnsupported`，之前保存的机密保持不变。iOS 和 macOS 用钥匙串的访问控制（macOS 上是数据保护钥匙串，需要用其描述文件授予的钥匙串访问组签名的应用：`macos.entitlements` 和 `macos.provisioningProfile`；未签名或 ad hoc 签名的构建，例如 `go run`，会得到 `errors.ErrUnsupported`），Android 11 及以上用一个只有在 `BiometricPrompt` 通过后才能解密的 Android 密钥库密钥（需要在 `android.permissions` 中声明 `USE_BIOMETRIC`；iOS 使用 Face ID 需要 `ios.infoPlist` 中的 `NSFaceIDUsageDescription`）。Windows 上 `ThisDeviceOnly` 让凭据只留在这台电脑上；Linux 和 Windows 没有 presence，返回 `errors.ErrUnsupported`。详见英文文档。
+
 在没有凭据存储的地方，这些方法会失败，并返回满足 `errors.Is(err, errors.ErrUnsupported)` 的错误：在浏览器中，以及在 Linux 上没有 libsecret（Debian 和 Ubuntu 上的 `libsecret-1-0` 包）、没有会话总线或会话总线上没有 Secret Service 时都是如此——服务器和精简桌面就是这种情况。应用可以退而求其次，例如每次都向用户询问机密：
 
 ```go
@@ -600,3 +618,22 @@ func TestArchive(t *testing.T) {
 - **其余部分。** `Badge` 是 `App.SetBadgeCount` 和 `App.Dock.SetBadge` 显示在图标上的文本，`OpenedURLs` 是 `Shell.OpenExternal` 打开的 URL，`Trashed` 是 `Shell.TrashItem` 的路径（文件留在原处），`Windows` 是应用创建过的窗口，包括已关闭的。
 
 测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、启动请求、请求定位或移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。
+
+如果需要在没有显示服务器的环境中无头运行构建好的应用——例如在 CI 中通过 [`plugins/automation`](plugins/automation.md) 驱动真实可执行文件做端到端测试——在 `App.Run` 之前调用 `apptest.Install`，并用构建标签将其排除在发布版本之外：
+
+```go
+//go:build e2e
+
+package main
+
+import (
+	"github.com/egoist/mygo/apptest"
+	_ "github.com/egoist/mygo/plugins/automation"
+)
+
+func init() {
+	apptest.Install()
+}
+```
+
+`Install` 会用假桌面替换平台后端，使 `App.Run` 持续泵送事件、按 60 Hz 绘制请求的帧（界面稳定时保持空闲），并在应用退出时正常返回（`App.Quit`、`SIGINT`/`SIGTERM` 或关闭最后一个窗口）。与 `Run` 不同，它不会改动应用自身的关闭窗口与退出行为。

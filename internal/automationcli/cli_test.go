@@ -224,6 +224,11 @@ func TestCommands(t *testing.T) {
 
 	c.fails(1, "no session \"default\": run mygo-automation open", "snapshot")
 	c.fails(2, "open needs --socket", "open")
+	for _, pid := range []string{"0", "-1", "abc", ""} {
+		c.fails(2, "positive process ID", "open", "--pid", pid)
+	}
+	c.fails(2, "either --pid or --socket", "open", "--pid", "1", "--socket", path)
+	c.fails(2, "usage", "list", "extra")
 	c.must("opened "+path+" (session default)\nw1 [content] \"Contacts\" focused\nw2 [page] \"Docs\" url=http://localhost/\n", "open", "--socket", path)
 	c.must("@e2 [button] \"Add\" key=add\n@e4 [listItem] \"Ada\" key=7\n", "snapshot", "-i")
 	c.must("@e1 [heading] \"Contacts\"\n@e2 [button] \"Add\" key=add\n@e3 [list] \"People\"\n  @e4 [listItem] \"Ada\" key=7\n", "snapshot")

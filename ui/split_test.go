@@ -80,7 +80,7 @@ func TestSplit(t *testing.T) {
 	if a, _ := splitPanes(t, tt); a.W != 200 {
 		t.Errorf("wide again: %v", a)
 	}
-	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n := accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
 		t.Errorf("the divider for assistive technology: %+v", n)
 	}
@@ -155,13 +155,13 @@ func TestSplitAccessRangeFollowsRoom(t *testing.T) {
 	}, 500, 300)
 	tt.UseScreenReader()
 	tt.Frame()
-	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n := accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
 		t.Errorf("first frame: %+v", n)
 	}
 	tt.Resize(150, 300)
 	tt.Frame()
-	n = accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n = accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 109 || n.Min != 40 || n.Max != 109 {
 		t.Errorf("narrow: %+v", n)
 	}

@@ -313,3 +313,48 @@ func TestOversizedParagraphEvictsUnusedLayouts(t *testing.T) {
 		t.Fatal("the unused layouts survived")
 	}
 }
+
+// Release lets go of the layouts and fonts, and has the glyph atlases,
+// grown as text drew, start anew (#3375); a layout kept still draws.
+func TestReleaseEmptiesAtlases(t *testing.T) {
+	s := New()
+	p := Params{Text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", Style: Style{Size: 120}}
+	l := s.Layout(p)
+	for range 8 {
+		s.BeginFrame()
+		for _, g := range l.Lines[0].Glyphs {
+			s.Glyph(g.Font, g.ID, 1, 0, 0, false, true)
+		}
+		if !s.Full() {
+			break
+		}
+		s.MakeRoom()
+		s.EndFrame()
+	}
+	if s.MaskAtlas.W <= firstAtlasSize {
+		t.Fatalf("the atlas did not grow: %d×%d", s.MaskAtlas.W, s.MaskAtlas.H)
+	}
+	gen, made := s.Generation(), s.LayoutsMade()
+
+	s.Release()
+	if a := s.MaskAtlas; a.W != firstAtlasSize || a.H != firstAtlasSize || a.Version() != 0 {
+		t.Errorf("mask atlas after Release: %d×%d, version %d", a.W, a.H, a.Version())
+	}
+	if a := s.ColorAtlas; a.W != 1 || a.H != 1 {
+		t.Errorf("color atlas after Release: %d×%d", a.W, a.H)
+	}
+	if len(s.glyphs) != 0 || len(s.layouts) != 0 || len(s.fonts) != 0 || s.layoutBytes != 0 {
+		t.Errorf("kept %d glyphs, %d layouts (%d bytes), %d fonts", len(s.glyphs), len(s.layouts), s.layoutBytes, len(s.fonts))
+	}
+	if s.Generation() == gen {
+		t.Error("the generation did not change")
+	}
+	s.Layout(p)
+	if s.LayoutsMade() == made {
+		t.Error("the layout was not made anew")
+	}
+	g := l.Lines[0].Glyphs[0]
+	if img := s.Glyph(g.Font, g.ID, 1, 0, 0, false, true); !img.OK || img.W == 0 {
+		t.Errorf("a kept layout's glyph: %+v", img)
+	}
+}

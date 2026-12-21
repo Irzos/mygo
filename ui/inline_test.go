@@ -91,7 +91,7 @@ func TestInlineElements(t *testing.T) {
 	}
 
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	// Each child reads in its place, by its name.
 	text := accessNode(t, tree, RoleText, para)
 	btn := accessNode(t, tree, RoleButton, "save")
@@ -251,7 +251,7 @@ func TestInlineAccess(t *testing.T) {
 		})
 	}, 300, 200)
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	accessNode(t, tree, RoleText, "Total  42")
 	text := accessNode(t, tree, RoleText, "Open Open file now")
 	btn := accessNode(t, tree, RoleButton, "Open file")

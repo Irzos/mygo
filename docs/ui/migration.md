@@ -579,8 +579,8 @@ ui.List(files, func(f File) string { return f.Path }, func(f File, r ui.ListRow)
 }).SelectMany(chosen)
 ```
 
-`ListRow` has `Index()`, `Selected()` and `Element()`; read `Index()`
-and `Selected()` in a binding. Its `Hovered`, `Pressed`, `Emphasized`,
+`ListRow` has `Index()`, `Selected()`, `Focused()` and `Element()`; read
+`Index()`, `Selected()` and `Focused()` in a binding. Its `Hovered`, `Pressed`, `Emphasized`,
 `ListFocused` and `PointerPosition` are gone: style rows with the list's
 `.RowStyle(s.Hover(…))`. Chosen rows get the accent,
 or gray while the list lacks the focus (`.SelectionColor` changes it;
@@ -967,7 +967,7 @@ the window's:
 | Pre-1.0 | 1.0 |
 |---|---|
 | `ui.NewTester(view, 400, 300)`, sizes in `int` | `ui.NewTester(view, 400, 300)`, sizes in `float32`, `view` a `func()` |
-| `tt.Access("Save")` | `tt.AccessNamed("Save")`; `Access()` is the whole tree |
+| `tt.Access("Save")` | `tt.AccessNamed("Save")`; `AccessAll()` is the whole tree |
 | `tt.ClickAt(x, y)`, `RightClickAt`, `Release`, `FingerDown`, `FingerMove`, `FingerUp`, `WebViewAt`, `DragFiles`, `DropFiles` | the same with `ui.Point{X: x, Y: y}` |
 | `tt.Press(x, y)`, `PressButton(b, x, y)`, `ReleaseButton(b, x, y)` | `tt.Press(p, mods)`, `PressButton(p, button, clicks)`, `ReleaseButton(p, button)` |
 | `tt.Move(x, y)` | `tt.MoveTo(p)`, or `tt.Hover("text")` |
@@ -981,11 +981,15 @@ the window's:
 
 ### Packages beyond `ui`
 
-`mygo migrate-ui` drops the `c` argument of every package's calls and
-moves `ui.Color` and the alignments to package `style`, but it knows
-little of the other packages' changes: style methods chained on their
-elements (`editor.View(st).Fill()`), pointers given to their widgets
-and polls such as `.Changed()` are left for you.
+`mygo migrate-ui` drops the `c` argument of calls across packages and
+moves `ui.Color` and the alignments to package `style`. When the directory
+you migrate includes both the caller and the component in the same Go
+module, it also recognizes exported functions returning `ui.Element`.
+For example, `widgets.Muted(c, msg).FontSize(12)` becomes
+`widgets.Muted(msg).Style(s.FontSize(12))`.
+
+Check style chains on elements from other modules (`editor.View(st).Fill()`),
+pointers given to their widgets and polls such as `.Changed()` by hand.
 
 #### Markdown (`ui/markdown`)
 
@@ -1032,11 +1036,15 @@ app.md.Code = map[string]func(b *markdown.CodeBlockView){
 }
 ```
 
+`Options.OnLink` changed from `func(url string)` to `func(url string) bool`.
+Return `true` on every path to keep the old behavior, including when
+ignoring a link. Return `false` to let the view handle it as it does
+without `OnLink`. The view opens http, https and mailto links in the
+browser, scrolls to `#anchor` links and ignores other links. Handle paths
+in `OnLink` since they no longer go through the surrounding `ui.Router`.
+
 `Resolve`, `LinkColor` and `CodeLink` are asked when a paragraph shows
-or changes, not on every frame. Without `OnLink`, http, https and mailto
-links open in the browser, `#anchor` links scroll, and others do
-nothing: a link to a path no longer goes through the surrounding
-`ui.Router`, so handle it in `OnLink`. `Theme.CodeColors` is a
+or changes, not on every frame. `Theme.CodeColors` is a
 `*markdown.CodeColors` (`markdown.DefaultCodeColors()`, GitHub's
 colors), no longer an `*editor.Theme`. Weights are `style.Weight`.
 Images decode as PNG, JPEG, GIF and SVG.

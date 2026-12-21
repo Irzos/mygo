@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -33,7 +34,7 @@ func TestDiffDividerPressKeepsThePageScroll(t *testing.T) {
 	x := float32(div.Bounds.X + div.Bounds.W/2)
 	tt.Press(x, 200)
 	tt.Frame()
-	if tt.Access().Focus != div.ID {
+	if uihook.AccessTree(tt.Tester).Focus != div.ID {
 		t.Fatal("the press didn't focus the divider")
 	}
 	if got := d.root.Bounds().Y; got != top {
@@ -171,7 +172,7 @@ func TestDiffSplitLineCrossesSeparators(t *testing.T) {
 	waitCompared(t, tt, d)
 	tt.Frame()
 	var sep platform.AccessNode
-	for _, a := range tt.Access().Nodes {
+	for _, a := range uihook.AccessTree(tt.Tester).Nodes {
 		if a.Role == ui.RoleGroup && strings.HasSuffix(a.Label, "unmodified lines") {
 			sep = a
 		}

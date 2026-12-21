@@ -4,31 +4,76 @@ import (
 	"bytes"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
 )
 
-func TestSuffixArray(t *testing.T) {
+func TestDiffParallelChunks(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
-	inputs := [][]byte{nil, []byte("a"), []byte("banana"), bytes.Repeat([]byte{0}, 1000), bytes.Repeat([]byte("abcab"), 300)}
-	for range 50 {
-		b := make([]byte, r.IntN(3000))
-		alphabet := 1 + r.IntN(256)
-		for i := range b {
-			b[i] = byte(r.IntN(alphabet))
-		}
-		inputs = append(inputs, b)
+	// Large enough for multiple chunks, including a move across their boundary.
+	const n = 1500 << 10
+	old := make([]byte, n)
+	for i := range old {
+		old[i] = byte(r.Uint32())
 	}
-	for _, b := range inputs {
-		want := make([]int32, len(b)+1)
-		for i := range want {
-			want[i] = int32(i)
-		}
-		slices.SortFunc(want, func(x, y int32) int { return bytes.Compare(b[x:], b[y:]) })
-		if got := suffixArray(b); !slices.Equal(got, want) {
-			t.Fatalf("suffix array of %q:\n got %v\nwant %v", b, got, want)
-		}
+	newB := slices.Clone(old)
+	for range 2000 {
+		newB[r.IntN(len(newB))] += byte(1 + r.IntN(7))
+	}
+	// Move sections across chunk boundaries and insert new bytes.
+	ins := make([]byte, 8192)
+	for i := range ins {
+		ins[i] = byte(r.Uint32())
+	}
+	newB = slices.Concat(newB[600<<10:900<<10], ins, newB[:600<<10], newB[910<<10:])
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	serial := Diff(old, newB)
+	runtime.GOMAXPROCS(2)
+	patch := Diff(old, newB)
+	if !bytes.Equal(serial, patch) {
+		t.Fatal("patch changed with GOMAXPROCS")
+	}
+	var out bytes.Buffer
+	if err := Patch(&out, int64(len(newB)), bytes.NewReader(old), int64(len(old)), bytes.NewReader(patch), int64(len(patch))); err != nil {
+		t.Fatalf("Patch failed: %v", err)
+	}
+	if !bytes.Equal(out.Bytes(), newB) {
+		t.Fatalf("patching made %d bytes that differ from new %d", out.Len(), len(newB))
+	}
+	if len(patch) > len(newB)/10 {
+		t.Errorf("parallel patch took %d bytes for %d", len(patch), len(newB))
+	}
+}
+
+// TestDiffShortMatches checks that Diff finds short matches anywhere in a
+// large old file: an executable's patch saves most through them, and an
+// index of every few bytes of old, which misses them, made deltas a third
+// larger.
+func TestDiffShortMatches(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	old := make([]byte, 6<<20)
+	for i := range old {
+		old[i] = byte(r.Uint32())
+	}
+	var newB []byte
+	for len(newB) < 512<<10 {
+		at := r.IntN(len(old) - 14)
+		newB = append(newB, old[at:at+14]...)
+		newB = append(newB, byte(r.Uint32()))
+	}
+	patch := Diff(old, newB)
+	var out bytes.Buffer
+	if err := Patch(&out, int64(len(newB)), bytes.NewReader(old), int64(len(old)), bytes.NewReader(patch), int64(len(patch))); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(out.Bytes(), newB) {
+		t.Fatal("patching made another file")
+	}
+	if len(patch) > len(newB)*3/4 {
+		t.Errorf("the patch of %d bytes of 14-byte matches took %d bytes", len(newB), len(patch))
 	}
 }
 
@@ -134,6 +179,7 @@ func BenchmarkDiff(b *testing.B) {
 	for b.Loop() {
 		patch := Diff(old, new)
 		b.ReportMetric(float64(len(patch)), "patch-bytes")
-		b.ReportMetric(float64(len(deflate(new))), "file-bytes")
 	}
+	whole, _ := (&targetFile{data: new}).deflatedSmaller(0)
+	b.ReportMetric(float64(len(whole)), "file-bytes")
 }

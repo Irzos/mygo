@@ -285,7 +285,9 @@ Other properties:
   `SetMaximumSize` gives grows or shrinks to them, its top-left corner
   staying put, unless it is minimized, maximized or in full screen.
 - `SetIcon(png)` gives the window its own icon in its title bar and taskbar
-  button (Linux, Windows).
+  button (Linux, Windows). On Wayland this takes GTK 4.20 or later and
+  a compositor that supports `xdg-toplevel-icon-v1`. Other Wayland
+  desktops use the icon from the desktop entry.
 - `SetSkipTaskbar` hides the window from the taskbar (Linux, Windows).
 - `SetAutoHideMenuBar` hides the menu bar until Alt or F10, or shows it
   for good again (Linux, Windows).
@@ -886,6 +888,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `ContentRules` | rules that block what the page loads and hide parts of it, see [blocking content](#blocking-content) |
 | `BackgroundThrottling` | `ThrottlingOn` (the web view's own) or `ThrottlingOff`, which keeps the page running while its window is hidden, minimized or covered, see [background pages](#background-pages) |
 | `Autoplay` | `AutoplayUserGesture` (the web view's own policy) or `AutoplayAllow`, which lets the page play audible media before the user clicked or typed in it, in a hidden window too, see [autoplay](#autoplay) |
+| `HighRefreshRate` | lets WebKit render above 60 FPS on ProMotion and high-refresh external displays instead of preferring updates near 60 FPS (macOS via private WebKit preferences, omitted in `mygo_appstore` builds; Linux via WebKitGTK 2.42+ features; WebView2 already follows the display's refresh rate) |
 | `Session` | the store of the page's cookies, storage and caches, apart from other sessions', see [sessions](app.md#sessions); nil is the default session |
 
 `UserAgentSuffix` is for the sites that want to see the app, and for the ones
@@ -1458,6 +1461,54 @@ refuse; without a handler each platform shows its own choice (WebView2's
 dialog, WebKitGTK's chooser; macOS never asks). A refusal on Linux ends
 the load as a cancellation, which `OnDidFinishLoad` reports and
 `OnDidFailLoad` does not.
+
+### File choosers
+
+When a page's `<input type="file">` opens a file picker,
+`Page.OnFileChooser` lets the app answer with local file paths the user
+already chose in the host, cancel without showing a dialog, or fall back
+to the system picker:
+
+```go
+var pending string
+win.Page().OnFileChooser(func(fc *mygo.FileChooser) {
+	if pending == "" {
+		return // show the system dialog
+	}
+	path := pending
+	pending = ""
+	if err := fc.SetFiles(path); err != nil {
+		fc.Cancel()
+	}
+})
+```
+
+Listeners run synchronously on the main thread in registration order and
+stop as soon as one calls `SetFiles`, `Cancel`, or `Default`. If every
+listener returns without answering, the system file dialog opens. Once
+answered or once the listeners return, the `FileChooser` expires so it
+cannot be reused later. `SetFiles` checks that every path is absolute,
+exists on disk, and satisfies `IsMultiple` and `AllowsDirectories`
+without reading file contents; the web view streams the file directly
+from disk. For large uploads, target a real HTTP endpoint rather than
+package `protocol`, which buffers custom-scheme request bodies in memory.
+
+Platform differences:
+
+- **macOS:** WKWebView's open panel delegate. `Cancel` passes `nil` to
+  the completion handler (firing the input's `cancel` event); `Default`
+  shows the standard `NSOpenPanel` sheet.
+- **Linux:** WebKitGTK's `run-file-chooser` signal. `Default` returns
+  `false` so WebKitGTK shows its GTK file chooser. `AllowsDirectories`
+  is always `false`.
+- **Windows:** WebView2's DevTools protocol
+  (`Page.setInterceptFileChooserDialog`) for the main document and
+  same-process iframes; out-of-process cross-origin iframes are not
+  intercepted. `Default` opens MyGo's native open dialog and writes the
+  chosen paths back via `DOM.setFileInputFiles`. `Cancel` leaves the
+  input unchanged without firing a DOM `cancel` event.
+- **Mobile and browsers:** `OnFileChooser` is a no-op and file inputs
+  keep the platform's default picker.
 
 ### Blocking content
 

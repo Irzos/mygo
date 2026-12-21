@@ -284,7 +284,7 @@ func (ed *editor) paintSticky(p *ui.Painter, r ui.Rect) {
 			g.below = g.rows + float64(v.lineHeight)
 			at := r
 			at.Y = y - float32(g.rows-ed.scrollY)
-			f := frame{activeLines: map[int]bool{line: line == cur}}
+			f := frame{activeLines: map[int]bool{line: line == cur}, primaryLine: cur}
 			ed.paintGutterLine(p, at, &f, line, g)
 		}
 	})

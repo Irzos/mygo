@@ -276,6 +276,14 @@ func body(st ParagraphStyle) bool {
 	return st.Heading == 0 && st.List == NoList && !st.CodeBlock && st.Row == NoRow
 }
 
+// quoteIndent is how far a level of quotation goes, in DIPs.
+func (lk *look) quoteIndent() float32 {
+	if lk.QuoteIndent > 0 {
+		return lk.size * lk.QuoteIndent
+	}
+	return lk.indent * 0.75
+}
+
 // insets returns the room left and right of a paragraph's text: its
 // indentation, its list's marker, a quotation's bar, a block of code's
 // padding.
@@ -284,14 +292,26 @@ func (lk *look) insets(st ParagraphStyle) (left, right float32) {
 	if st.List != NoList {
 		left += lk.indent
 	}
+	if st.List == Tasks {
+		left += lk.taskInset()
+	}
 	if st.Quote {
-		left += lk.indent * 0.75 * float32(st.quoteDepth())
+		left += lk.quoteIndent() * float32(st.quoteDepth())
 	}
 	if st.CodeBlock {
 		left += lk.size * lk.CodeBlockPadding[0]
 		right += lk.size * lk.CodeBlockPadding[0]
 	}
 	return left, right
+}
+
+// taskInset reserves at least one em for the check box when the task
+// leaves the list indent empty.
+func (lk *look) taskInset() float32 {
+	if lk.TaskInset <= 0 {
+		return 0
+	}
+	return lk.size * max(1, lk.TaskInset)
 }
 
 // context returns what paragraph p's neighbors in t make of it.

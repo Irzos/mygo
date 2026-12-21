@@ -76,6 +76,9 @@ func tableSig(t Text, a, z int) uint64 {
 			mix(uint64(c))
 		}
 		mix(uint64(p.style.Row))
+		mix(uint64(p.style.List))
+		mix(uint64(p.style.Indent))
+		mix(uint64(p.style.quoteDepth()))
 		return i < min(z, a+measuredRows-1)
 	})
 	return h
@@ -183,10 +186,18 @@ func (ed *editor) workColumns(t Text, p, a, z int, width float32) *tableSpan {
 		want[k] = max(want[k]+2*padX, lk.size*minColumnWidth)
 		sum += want[k]
 	}
-	avail := max(width-1, 1)
+	// The rows are laid out within their indentation, their list's marker
+	// and their quotations' bars, as the text of other paragraphs is.
+	left, right := lk.insets(seqAt(t.seq(), a).style)
+	avail := max(width-left-right-1, 1)
 	out := make([]float32, n)
 	if sum <= avail {
 		copy(out, want)
+		if lk.TableFill {
+			for k := range out {
+				out[k] += (avail - sum) * want[k] / sum
+			}
+		}
 	} else {
 		fixed := make([]bool, n)
 		left, free := avail, n

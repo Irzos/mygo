@@ -110,14 +110,10 @@ func TestViewAnchorStreaming(t *testing.T) {
 	}
 }
 
-// TestViewLinksToAnchors checks that links to #a-heading scroll the view
-// to it without OnLink, and that OnLink gets them when set.
 func TestViewLinksToAnchors(t *testing.T) {
-	src := "[Jump](#target) [File](next.md)\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
+	src := "[Jump](#target) [Skip](#skip)\n\n" + strings.Repeat("Before.\n\n", 30) + "# Target\n\n# Skip\n"
 	tt, _, shows, _ := anchorView(t, src, &Options{})
-	r, _ := tt.Find("Jump File")
-	click := func(prefix string) { tt.ClickAt(ui.Point{X: r.X + textX(prefix), Y: r.Y + r.H/2}) }
-	click("Ju")
+	clickText(t, tt, "Jump Skip", "Jump")
 	tt.Advance(time.Second)
 	if !shows("Target") {
 		t.Error("a link to an anchor did not reveal its heading")
@@ -126,24 +122,28 @@ func TestViewLinksToAnchors(t *testing.T) {
 		t.Errorf("a link to an anchor escaped to the system opener: %q", tt.OpenedURLs())
 	}
 
-	// With OnLink, which sets Anchor.
+	// Two views share the same options and headings. Only the one
+	// clicked should scroll, and only for links OnLink leaves to it.
 	var clicked []string
-	anchor := ui.NewSignal("")
-	o := &Options{Anchor: anchor.Get, OnLink: func(dest string) {
+	o := &Options{OnLink: func(dest string) bool {
 		clicked = append(clicked, dest)
-		if strings.HasPrefix(dest, "#") {
-			anchor.Set(dest)
-		}
+		return dest == "#skip"
 	}}
 	tt, _, shows, _ = anchorView(t, src, o)
-	click("Jump Fi")
-	click("Ju")
+	other, _, otherShows, _ := anchorView(t, src, o)
+	clickText(t, tt, "Jump Skip", "Skip")
 	tt.Advance(time.Second)
-	if !slices.Equal(clicked, []string{"next.md", "#target"}) {
-		t.Fatalf("OnLink got %q, want next.md and #target", clicked)
+	if shows("Skip") {
+		t.Fatal("a link handled by OnLink still scrolled")
 	}
-	if !shows("Target") {
-		t.Fatal("the anchor OnLink set did not reveal its heading")
+	clickText(t, tt, "Jump Skip", "Jump")
+	tt.Advance(time.Second)
+	other.Advance(time.Second)
+	if !slices.Equal(clicked, []string{"#skip", "#target"}) {
+		t.Fatalf("OnLink got %q, want #skip and #target", clicked)
+	}
+	if !shows("Target") || otherShows("Target") {
+		t.Fatalf("target visible in clicked view: %v, other view: %v", shows("Target"), otherShows("Target"))
 	}
 	if len(tt.OpenedURLs()) != 0 {
 		t.Fatalf("links escaped to the system opener: %q", tt.OpenedURLs())
@@ -153,7 +153,10 @@ func TestViewLinksToAnchors(t *testing.T) {
 // TestViewFootnoteLinks scrolls to a footnote as its reference is clicked.
 func TestViewFootnoteLinks(t *testing.T) {
 	src := "Claim.[^1]\n\n" + strings.Repeat("Between.\n\n", 30) + "[^1]: The source.\n"
-	tt, _, shows, _ := anchorView(t, src, &Options{})
+	tt, _, shows, _ := anchorView(t, src, &Options{OnLink: func(dest string) bool {
+		t.Errorf("OnLink got a footnote reference %q", dest)
+		return true
+	}})
 	if shows("The source.") {
 		t.Fatal("the note shows at first")
 	}

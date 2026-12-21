@@ -50,8 +50,8 @@ type layer struct {
 	side   Side
 	placed *Signal[Placement]
 	gone   bool
-	// mirrored is the Enter's mirroring (Transition.Flip) done: across
-	// and down, as flipped says.
+	// mirrored is the Enter's mirroring (Transition.Flip) done since
+	// the layer last opened (pushLayer): across and down, as flipped says.
 	mirrored [2]bool
 	// waits says its anchor went before it was ever laid out: it asks
 	// for no frame, and lays out as the view does once its anchor shows.
@@ -174,7 +174,7 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	if l.open || e.closed {
 		return
 	}
-	l.open, l.gone = true, false
+	l.open, l.gone, l.mirrored = true, false, [2]bool{}
 	l.root = e.alloc(kindBox)
 	l.ret, l.retGen = e.focused, e.n(e.focused).gen
 	if l.anchor != 0 {

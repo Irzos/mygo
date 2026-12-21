@@ -170,7 +170,7 @@ func TestCellSelectLooks(t *testing.T) {
 	tt := s.tt
 	tt.Click("r1c1")
 	clickWith(tt, "r2c2", Shift)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	cell := func(text string) platform.AccessNode {
 		t.Helper()
 		id := uint64(cellNode(tt, text))

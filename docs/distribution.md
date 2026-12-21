@@ -533,6 +533,50 @@ widget or a Network Extension's packet tunnel — are flat bundles in the
 app's `PlugIns/`, each with a provisioning profile of its own. They go in
 [`ios.extensions`](mobile/building.md#app-extensions).
 
+### System extensions
+
+A system extension, as a Network Extension's content filter or DNS proxy,
+or a DriverKit driver, runs outside the app, and macOS activates it only
+from the app's `Contents/Library/SystemExtensions`. Build it apart, with
+Xcode or a script, sign it with its entitlements and embed its
+provisioning profile, which grants them (as
+`com.apple.developer.networking.networkextension`), and name it in
+`macos.extensions` like an app extension:
+
+```ts
+export default defineConfig({
+  identifier: "com.example.app",
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    provisioningProfile: "build/app.provisionprofile",
+    entitlements: "app.entitlements",
+    extensions: [{ path: "build/com.example.app.filter.systemextension" }],
+  },
+});
+```
+
+`mygo build` copies each `.systemextension` into
+`Contents/Library/SystemExtensions` and signs it as it signs app
+extensions: before the app, with `signingIdentity`, keeping the
+entitlements it was signed with and its `embedded.provisionprofile`. A
+system extension need not be in the App Sandbox. Its identifier must
+start with the app's and a dot. The app itself needs the
+`com.apple.developer.system-extension.install` entitlement, with the
+Network Extension values its extension uses, in `macos.entitlements` and
+its profile in `macos.provisioningProfile`. With the extension inside the
+app, notarization and the [update archive](updates.md#build-and-publish) cover it like the
+rest of the app.
+
+The app activates its extension with `OSSystemExtensionManager` (a
+[native module](native-modules.md) can call it), and only once it runs
+from `/Applications`, so `mygo dev` leaves system extensions out too. When
+the app activates an extension again, as after an update, macOS compares
+it with the installed one by `CFBundleVersion` and
+`CFBundleShortVersionString` and asks the app's delegate
+(`actionForReplacingExtension`) whether to replace it, so raise the
+extension's version with each release. `systemextensionsctl list` shows
+the extensions macOS knows and their state.
+
 ### The Mac App Store
 
 Build with the `mygo_appstore` Go tag to leave MyGo's private AppKit and
@@ -549,7 +593,8 @@ submission are separate steps. Check any native code your app adds too.
 - Titled windows keep the system corners and report an estimated radius.
   Frameless windows still honor `CornerRadius`. AppKit controls the active
   appearance. Cursors without a public equivalent fall back to the arrow.
-- WebKit manages its page cache and background throttling, and pages loaded
+- WebKit manages its page cache, background throttling and 60 FPS refresh-rate
+  preference (`PageOptions.HighRefreshRate` does nothing), and pages loaded
   from `file://` URLs can't read other local files. Use Safari to inspect an
   inspectable page. MyGo can't open the inspector itself.
 - WebKit process IDs, audio playback state, mute controls, display capture
@@ -756,6 +801,16 @@ export default defineConfig({
   },
 });
 ```
+
+Signing usually shortens the first start too. Windows checks an executable
+it has not seen before any of the app's code runs, so the first start after
+an install or an update can take a second or more, and the next ones are
+fast. The check is of each new file, whatever made it: a tiny unsigned
+program waits about as long. On a Windows 11 virtual machine with Smart
+App Control evaluating apps, as it first does on new installations, an
+unsigned MyGo app's first window took about 1.6 seconds to show, and the
+next ones less than 0.1. Of other programs that machine had never run,
+signed ones took 0.2 to 0.3 seconds to start and unsigned ones 0.3 to 2.
 
 ## Linux
 

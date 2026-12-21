@@ -3809,3 +3809,25 @@ func GuideDragHint() string {
 func (msgs Messages) GuideDragHint() string {
 	return Catalog.Format(msgs.locale, "guideDragHint", nil)
 }
+
+// UndoStep says "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {D…"
+// in the language the app shows.
+//
+// What a step of undo in a code editor did, as an Edit menu shows it after
+// "Undo" or "Redo" ("Undo Typing"), like NSUndoManager's action names:
+// typing, pasting, moving lines, replacing found text, accepting a
+// completion, formatting rich text, setting a link, and so on.
+func UndoStep(step string) string {
+	return Catalog.Say("undoStep", map[string]any{"step": step})
+}
+
+// UndoStep says "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {D…"
+// in the language of msgs.
+//
+// What a step of undo in a code editor did, as an Edit menu shows it after
+// "Undo" or "Redo" ("Undo Typing"), like NSUndoManager's action names:
+// typing, pasting, moving lines, replacing found text, accepting a
+// completion, formatting rich text, setting a link, and so on.
+func (msgs Messages) UndoStep(step string) string {
+	return Catalog.Format(msgs.locale, "undoStep", map[string]any{"step": step})
+}

@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"bytes"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -209,6 +210,41 @@ func TestSecureDeletesByKeys(t *testing.T) {
 	})
 	if n := wh.kinds(platform.KeyPressed); n != 2 {
 		t.Errorf("%d keys", n)
+	}
+}
+
+// An input method deletes all the text around the selection with counts of
+// Int.MAX_VALUE, as WeType's swipe up from backspace clears the field: the
+// document takes ranges within it, and a password as many keys as it can
+// hold, not two billion.
+func TestKeyboardDeletesAll(t *testing.T) {
+	b, h := startBackend(t)
+	w, wh := surfaceWindow(t, b, h)
+	c := &textClient{text: "hello world", sel: platform.TextRange{Start: 5, End: 5}}
+	set := func(secure bool) {
+		onMain(b, func() {
+			w.s.SetTextInput(platform.TextInputState{Active: true, Client: c, Traits: platform.TextTraits{Secure: secure}})
+		})
+	}
+	del := func() {
+		h.onUI(func() {
+			deliver(encodeEvent(func(wr *wire.Writer) {
+				wr.Uvarint(wire.EventTextDelete)
+				wr.Int(w.id)
+				wr.Int(math.MaxInt32)
+				wr.Int(math.MaxInt32)
+			}), true)
+		})
+	}
+	set(false)
+	del()
+	if c.text != "" || c.sel != (platform.TextRange{}) {
+		t.Errorf("deleted all: %q, selection %v", c.text, c.sel)
+	}
+	set(true)
+	del()
+	if n := wh.kinds(platform.KeyPressed); n != 2*textWindow {
+		t.Errorf("password: %d keys", n)
 	}
 }
 

@@ -92,6 +92,9 @@ func (el Element) reparent(parent Element, before nodeID) bool {
 
 	oldText, oldRTL := e.textStyleOf(id), e.rtlAt(id)
 
+	if old != pid {
+		e.n(id).painted = false
+	}
 	e.unlink(id)
 	e.insert(pid, id, before)
 	e.moved++

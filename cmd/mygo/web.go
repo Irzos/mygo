@@ -67,7 +67,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
     </style>
   </head>
   <body>
-    <svg class="spinner" viewBox="0 0 24 24" role="progressbar" aria-label="Loading">
+    <svg id="mygo-loading" class="spinner" viewBox="0 0 24 24" role="progressbar" aria-label="Loading">
       <g transform="translate(12 12)">
 `)
 	for i := range 12 {
