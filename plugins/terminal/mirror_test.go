@@ -738,6 +738,44 @@ func TestHistoryKeepsPendingOutput(t *testing.T) {
 	}
 }
 
+// A Mirror's frames, as History, leave the view what it shows: the rows
+// the terminal marked changed, and the viewport where the user scrolled.
+func TestMirrorKeepsView(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe(), NoBlink: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	m, err := term.NewMirror()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+	defer tt.Close()
+	term.Feed([]byte("\x1b[?25lold"))
+	m.Frame()
+	tt.Frame()
+	before := clone(tt.Image())
+	term.Feed([]byte("\rnew"))
+	if f, _ := m.Frame(); !bytes.Contains(f, []byte("new")) {
+		t.Fatalf("the frame missed the edit: %q", f)
+	}
+	tt.Frame()
+	if bytes.Equal(tt.Image().Pix, before.Pix) {
+		t.Error("the view missed the edit after a Mirror's frame")
+	}
+
+	term.Feed([]byte(strings.Repeat("\r\nmore", 40)))
+	term.ScrollToRow(3)
+	view := term.Viewport()
+	m.Frame()
+	if after := term.Viewport(); after != view {
+		t.Errorf("a Mirror's frame moved the view from %+v to %+v", view, after)
+	}
+}
+
 // The other terminal reports the mouse as the program asked the source
 // to: setting a mouse mode picks the events or the format, and resetting
 // one goes back to none or X10's whatever is set, so that the modes off

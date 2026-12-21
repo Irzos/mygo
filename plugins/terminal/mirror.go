@@ -121,9 +121,13 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 	cols, rows := term.Size()
 	alt := term.AltScreen()
 	scrollback := term.ScrollbackRows()
+	// The frame reads the screen, and the scrollback, through the
+	// viewport: it leaves it where the user scrolled the view to.
 	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
 		term.ScrollToBottom()
 	}
+	t.shareDirty()
 	// A render state of its own, each time, copies the terminal whole: one
 	// kept would copy the rows the terminal marked changed, and the marks
 	// go to whatever render state reads them first, another Mirror's.
@@ -870,9 +874,8 @@ func (t *Terminal) History() []byte {
 	if !term.AtBottom() {
 		defer term.ScrollToRow(int(term.Scrollbar().Offset))
 	}
+	t.shareDirty()
 	lines := readLines(term, 0, sb+rows)
-	// The walk took the dirty rows the view's next update needs.
-	t.rsStale = true
 	_, y := term.Cursor()
 	end := min(sb+y, len(lines)-1) // the last line, down to the cursor's
 	for end >= 0 && lines[end].end == 0 {
