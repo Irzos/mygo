@@ -48,14 +48,26 @@ import (
 func View(t *Terminal) ui.Element {
 	c := ui.Current()
 	v := t.viewOf(c)
-	// What this view asks frames with. A view made again, as its place in
-	// the layout changes, takes the same state (viewOf) before the old one
-	// is cleaned up: the old one's cleanup must not stop the new one.
-	draw := t.draw.Load()
 	// A terminal's grid is left to right in a right-to-left interface too:
 	// the view places its cells itself.
 	root := ui.Box().BaseStyle(style.Overflow(style.Clip)).Label("Terminal")
 	v.root = root
+	// A view made again keeps its row caches but posts its own refresh.
+	// A post to the old window can run after the move, or never run if
+	// that window closes.
+	var queued atomic.Bool
+	refresh := func() {
+		queued.Store(false)
+		if v.root == root {
+			v.refresh()
+		}
+	}
+	draw := func() {
+		if queued.CompareAndSwap(false, true) {
+			c.Post(refresh)
+		}
+	}
+	t.draw.Store(&draw)
 	root.Draw(v.paintRoot)
 	root.TextClient(v)
 	root.OnKey(v.keyDown)
@@ -86,7 +98,11 @@ func View(t *Terminal) ui.Element {
 		ui.For(v.rowList, func(y int) int { return y }, func(y int) {
 			el := ui.Box().BaseStyle(cover).Draw(func(p *ui.Painter, r ui.Rect) { v.drawRow(p, y, r) })
 			v.setRow(y, el)
-			ui.OnCleanup(func() { v.setRow(y, ui.Element{}) })
+			ui.OnCleanup(func() {
+				if v.root == root {
+					v.setRow(y, ui.Element{})
+				}
+			})
 		})
 		v.overlay = ui.Box().BaseStyle(cover).Draw(v.drawOverlay)
 		ui.Dynamic(v.prompt)
@@ -96,8 +112,13 @@ func View(t *Terminal) ui.Element {
 			v.resetPointer()
 			v.reportHover(hoveredLink{})
 		}
-		if t.draw.CompareAndSwap(draw, nil) {
+		if t.draw.CompareAndSwap(&draw, nil) {
 			v.stopTimers()
+			// Close may come after this view leaves, with no frame
+			// left to free the encoders and the selection gesture.
+			t.mu.Lock()
+			v.release()
+			t.mu.Unlock()
 		}
 	})
 	v.invalidate()
@@ -203,15 +224,12 @@ func (t *Terminal) viewOf(c *ui.Context) *view {
 	v.stopTimers()
 	v.resetPointer()
 	v.c = c
-	v.posts.Store(c)
 	v.rows0 = ui.NewSignal(0)
 	v.rowEls = v.rowEls[:0]
 	v.prompting = ui.NewSignal[*clipboardRequest](nil)
 	v.blinkStart = c.Now()
 	v.box, v.pscale = ui.Rect{}, 0
 	v.lines = v.lines[:0]
-	draw := v.invalidate
-	t.draw.Store(&draw)
 	return v
 }
 
@@ -241,19 +259,14 @@ type view struct {
 	painter        CursorPainter
 	painterGen     int
 	painterChanged bool
-	// posts is c, for invalidate, which the reader's goroutine calls.
-	posts atomic.Pointer[ui.Context]
-	t     *Terminal
-	c     *ui.Context
+	t              *Terminal
+	c              *ui.Context
 	// root is the view's element, rowEls the elements of its rows, which
 	// rows0 counts, and overlay the element painting over them.
 	root, overlay ui.Element
 	rowEls        []ui.Element
 	rows0         *ui.Signal[int]
 	indices       []int
-	// queued tells that a refresh is posted (invalidate), from any
-	// goroutine.
-	queued atomic.Bool
 	// box and pscale are the view's box and the display's scale as last
 	// painted, dark whether the window's theme was dark then.
 	box    ui.Rect
@@ -410,16 +423,8 @@ func (v *view) now() time.Time {
 	return v.c.Now()
 }
 
-// invalidate has the view refresh before its next frame, from any
-// goroutine: what the program wrote, a key or the pointer changed the
-// terminal.
-func (v *view) invalidate() {
-	c := v.posts.Load()
-	if c == nil || !v.queued.CompareAndSwap(false, true) {
-		return
-	}
-	c.Post(v.refresh)
-}
+// invalidate asks the current view to refresh before its next frame.
+func (v *view) invalidate() { v.t.redraw() }
 
 // resetPointer drops pointer and hover state tied to a single mounted view,
 // whose release or leave event never arrives once its element is removed.
@@ -533,7 +538,6 @@ func (v *view) grid(r ui.Rect) (ox, oy, cw, ch, base float32) {
 // traffic; it reads the rows that changed and has their elements paint
 // again.
 func (v *view) refresh() {
-	v.queued.Store(false)
 	t := v.t
 	if v.c == nil || !v.root.Valid() {
 		return
@@ -1043,8 +1047,8 @@ func previewText(text string) string {
 	return one
 }
 
-// release frees what the view made of the library, once the terminal is
-// closed.
+// release frees the view's native input state on unmount or Close.
+// The gesture may still refer to a live terminal. t.mu is held.
 func (v *view) release() {
 	if v.keys != nil {
 		v.keys.Free()
@@ -1055,7 +1059,7 @@ func (v *view) release() {
 		v.mouse = nil
 	}
 	if v.gesture != nil {
-		v.gesture.Free(nil)
+		v.gesture.Free(v.t.term)
 		v.gesture = nil
 	}
 }
