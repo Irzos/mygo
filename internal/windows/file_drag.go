@@ -30,7 +30,7 @@ func FileDragStarter(target platform.Surface) platform.FileDrag {
 	return nil
 }
 
-func (s *surface) startFileDrag(r platform.DragRequest, files []transfer.FilePromise) {
+func (s *surface) startFileDrag(r platform.DragRequest, files []platform.FilePromise) {
 	if keys, _, _ := procGetAsyncKeyState.Call(1); keys&0x8000 == 0 { // VK_LBUTTON
 		r.Done(transfer.Result{Canceled: true})
 		return
@@ -44,7 +44,7 @@ func (s *surface) startFileDrag(r platform.DragRequest, files []transfer.FilePro
 	s.runDataDrag(&r, data, source)
 }
 
-func newFileDragData(r platform.DragRequest, source *oleDragSource, files []transfer.FilePromise, wake func()) (uintptr, error) {
+func newFileDragData(r platform.DragRequest, source *oleDragSource, files []platform.FilePromise, wake func()) (uintptr, error) {
 	descriptors, err := filePromiseDescriptors(files)
 	if err != nil {
 		return 0, err
@@ -133,11 +133,11 @@ func newFileDragData(r platform.DragRequest, source *oleDragSource, files []tran
 
 // Explorer can ask for the same file again, even from the nested message
 // loop. Share one write and open an independent stream for each request.
-func (file *stagedFilePromise) stage(p transfer.FilePromise, source *oleDragSource, wake func()) bool {
+func (file *stagedFilePromise) stage(p platform.FilePromise, source *oleDragSource, wake func()) bool {
 	if file.ready == nil {
 		file.ready = make(chan struct{})
 		go func() {
-			file.path, file.err = platform.StageFilePromise("", p)
+			file.path, file.err = p.Stage("")
 			close(file.ready)
 			wake()
 		}()
@@ -200,7 +200,7 @@ func openFilePromiseStream(openStream *syscall.LazyProc, data uintptr, path stri
 	return nil
 }
 
-func filePromiseDescriptors(files []transfer.FilePromise) ([]byte, error) {
+func filePromiseDescriptors(files []platform.FilePromise) ([]byte, error) {
 	const descriptorSize = 592 // FILEDESCRIPTORW
 	b := make([]byte, 4+len(files)*descriptorSize)
 	binary.LittleEndian.PutUint32(b, uint32(len(files)))

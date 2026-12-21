@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"os"
@@ -17,7 +18,7 @@ import (
 
 func TestFilePromiseDescriptors(t *testing.T) {
 	const size = int64(1<<35 + 3)
-	b, err := filePromiseDescriptors([]transfer.FilePromise{
+	b, err := filePromiseDescriptors([]platform.FilePromise{
 		{Name: "文.txt", Size: size}, {Name: "unknown.txt"},
 	})
 	if err != nil {
@@ -41,7 +42,7 @@ func TestFilePromiseDescriptors(t *testing.T) {
 		t.Errorf("filename starts with %q", rune(name))
 	}
 	for _, name := range []string{"../escape", "a:b", "NUL.txt", "trailing. ", "invalid\x01"} {
-		if _, err := filePromiseDescriptors([]transfer.FilePromise{{Name: name}}); err == nil {
+		if _, err := filePromiseDescriptors([]platform.FilePromise{{Name: name}}); err == nil {
 			t.Errorf("accepted Windows filename %q", name)
 		}
 	}
@@ -58,14 +59,16 @@ func TestFilePromiseRendersOnlyAfterRelease(t *testing.T) {
 	source := &oleDragSource{}
 	var writes atomic.Int32
 	var staged string
-	data, err := newFileDragData(platform.DragRequest{}, source, []transfer.FilePromise{{
-		Name: "test.txt", Write: func(w io.Writer) error {
+	var staging platform.FileStaging
+	file := staging.Promise(t.Context(), transfer.FilePromise{
+		Name: "test.txt", Write: func(_ context.Context, w io.Writer) error {
 			writes.Add(1)
 			staged = w.(*os.File).Name()
 			_, err := io.WriteString(w, "payload")
 			return err
 		},
-	}}, func() { post.Call(thread, wmAppWake, 0, 0) })
+	})
+	data, err := newFileDragData(platform.DragRequest{}, source, []platform.FilePromise{file}, func() { post.Call(thread, wmAppWake, 0, 0) })
 	if err != nil {
 		t.Fatal(err)
 	}

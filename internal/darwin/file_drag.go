@@ -18,7 +18,7 @@ import (
 
 const filePromiseDelegateClass = "MyGoFilePromiseDelegate"
 
-var macFilePromises sync.Map // delegate id -> transfer.FilePromise
+var macFilePromises sync.Map // delegate id -> platform.FilePromise
 
 func macFilePromiseClass() id {
 	if cls := objc.GetClass(filePromiseDelegateClass); cls != 0 {
@@ -27,7 +27,7 @@ func macFilePromiseClass() id {
 	return classDef(filePromiseDelegateClass, "NSObject", []string{"NSFilePromiseProviderDelegate"}, []objc.MethodDef{
 		method("filePromiseProvider:fileNameForType:", func(self id, _ objc.SEL, _, _ id) id {
 			if value, ok := macFilePromises.Load(self); ok {
-				return nsString(value.(transfer.FilePromise).Name)
+				return nsString(value.(platform.FilePromise).Name)
 			}
 			return 0
 		}),
@@ -47,7 +47,7 @@ func FileDragStarter(target platform.Surface) platform.FileDrag {
 	return nil
 }
 
-func (s *surface) startFileDrag(r platform.DragRequest, files []transfer.FilePromise) {
+func (s *surface) startFileDrag(r platform.DragRequest, files []platform.FilePromise) {
 	if send(class("NSEvent"), "pressedMouseButtons")&1 == 0 {
 		r.Done(transfer.Result{Canceled: true})
 		return
@@ -66,7 +66,7 @@ func (s *surface) startFileDrag(r platform.DragRequest, files []transfer.FilePro
 	})
 }
 
-func newMacFilePromise(file transfer.FilePromise) id {
+func newMacFilePromise(file platform.FilePromise) id {
 	delegate := autorelease(send(macFilePromiseClass(), "new"))
 	macFilePromises.Store(delegate, file)
 	provider := autorelease(send(send(class("NSFilePromiseProvider"), "alloc"),
@@ -83,7 +83,7 @@ func writeMacFilePromise(self id, _ objc.SEL, _ id, url id, handler uintptr) {
 		replyFilePromise(handler, os.ErrClosed)
 		return
 	}
-	file := value.(transfer.FilePromise)
+	file := value.(platform.FilePromise)
 	reply := blockCopy(handler)
 	retain(url)
 	go withPool(func() {
@@ -104,7 +104,7 @@ func replyFilePromise(handler uintptr, err error) {
 	callBlock(handler, uintptr(nativeErr))
 }
 
-func fulfillMacFilePromise(url id, file transfer.FilePromise) error {
+func fulfillMacFilePromise(url id, file platform.FilePromise) error {
 	coordinator := send(send(class("NSFileCoordinator"), "alloc"), "initWithFilePresenter:", 0)
 	defer release(coordinator)
 	var writeErr error
@@ -122,11 +122,11 @@ func fulfillMacFilePromise(url id, file transfer.FilePromise) error {
 	return writeErr
 }
 
-func installMacFilePromise(path string, file transfer.FilePromise) error {
+func installMacFilePromise(path string, file platform.FilePromise) error {
 	if !filepath.IsAbs(path) {
 		return os.ErrInvalid
 	}
-	staged, err := platform.StageFilePromise(filepath.Dir(path), file)
+	staged, err := file.Stage(filepath.Dir(path))
 	if err != nil {
 		return err
 	}

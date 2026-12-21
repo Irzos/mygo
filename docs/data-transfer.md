@@ -51,9 +51,17 @@ To drag a download or a generated file from a native UI window, call
 primary button down.
 
 ```go
-err := mygo.StartFileDrag(win, []transfer.FilePromise{
-    {Name: name, Size: size, Write: download}, // download takes an io.Writer and returns an error.
-}, mygo.DragOptions{})
+func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc, error) {
+    ctx, cancel := context.WithCancel(context.Background())
+    err := mygo.StartFileDrag(ctx, win, []transfer.FilePromise{
+        {Name: name, Size: size, Write: download},
+    }, mygo.DragOptions{})
+    if err != nil {
+        cancel()
+        return nil, err
+    }
+    return cancel, nil
+}
 ```
 
 Finder on macOS and Explorer on Windows can copy one or more regular
@@ -66,6 +74,20 @@ Different files can be requested concurrently. `DragOptions.Done`
 reports the end of the gesture on the main thread. The destination
 may request files later, so keep the download resources available
 and report transfer errors from `Write`.
+
+Give `download` the signature `func(context.Context, io.Writer) error`.
+Pass its context to the network request. For a blocking read, arrange
+to interrupt it on cancellation, for example by closing a connection
+dedicated to the download.
+
+Keep the returned `cancel` function with the download job. Call it to
+stop the whole batch, even after a drop. Call it when the job ends to
+release resources. Calling it in a successful `Done` can cut off a later
+request. `win.CancelDataDrag()`
+affects only the active gesture. Canceling the gesture also cancels its
+writes. On normal app quit MyGo cancels outstanding writes and waits
+for partial files to be removed. A provider that ignores cancellation
+can keep running until it returns or the process exits.
 
 ## Clipboard discovery and reading
 

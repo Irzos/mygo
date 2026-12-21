@@ -89,6 +89,10 @@ func TestMain(m *testing.M) {
 			}).ControlDownload(url, path, action)
 		}
 	}
+	if dir := os.Getenv("MYGO_TEST_FILE_DRAG_QUIT"); dir != "" {
+		quitDuringFileDrag(dir)
+		return
+	}
 	if os.Getenv("MYGO_TEST_STUCK_QUIT") == "1" {
 		stuckQuit()
 	}

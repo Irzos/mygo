@@ -1,6 +1,9 @@
 package transfer
 
-import "io"
+import (
+	"context"
+	"io"
+)
 
 // FilePromise describes a regular file that mygo.StartFileDrag can offer
 // before the file exists on disk.
@@ -12,6 +15,7 @@ type FilePromise struct {
 	// Write runs on a goroutine when the destination requests the file
 	// after the drop. It can outlive DragOptions.Done and run alongside
 	// other files' writers. Write the whole file or return an error.
-	// The writer is valid only during the call.
-	Write func(io.Writer) error
+	// Pass ctx to the download. When canceled, stop the read and return.
+	// The writer is valid only until cancellation or the end of the call.
+	Write func(ctx context.Context, w io.Writer) error
 }

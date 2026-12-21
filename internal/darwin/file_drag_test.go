@@ -3,6 +3,7 @@
 package darwin
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/transfer"
 )
@@ -23,12 +25,13 @@ func TestFulfillMacFilePromise(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "文件.txt")
 	failed := errors.New("download failed")
-	file := transfer.FilePromise{Name: "文件.txt", Write: func(w io.Writer) error {
+	var staging platform.FileStaging
+	file := transfer.FilePromise{Name: "文件.txt", Write: func(_ context.Context, w io.Writer) error {
 		_, _ = io.WriteString(w, "part")
 		return failed
 	}}
 	write := func() (err error) {
-		withPool(func() { err = fulfillMacFilePromise(fileURL(path), file) })
+		withPool(func() { err = fulfillMacFilePromise(fileURL(path), staging.Promise(t.Context(), file)) })
 		return err
 	}
 	if err := write(); !errors.Is(err, failed) {
@@ -37,7 +40,7 @@ func TestFulfillMacFilePromise(t *testing.T) {
 	if items, err := os.ReadDir(dir); err != nil || len(items) != 0 {
 		t.Fatalf("failed write left files: %v, %v", items, err)
 	}
-	file.Write = func(w io.Writer) error {
+	file.Write = func(_ context.Context, w io.Writer) error {
 		_, err := io.WriteString(w, "complete")
 		return err
 	}
@@ -57,7 +60,8 @@ func TestMacFilePromiseMetadataAndWrite(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var writes atomic.Int32
-	file := transfer.FilePromise{Name: "文件.txt", Write: func(w io.Writer) error {
+	var staging platform.FileStaging
+	file := transfer.FilePromise{Name: "文件.txt", Write: func(_ context.Context, w io.Writer) error {
 		writes.Add(1)
 		_, err := io.WriteString(w, "payload")
 		return err
@@ -66,7 +70,7 @@ func TestMacFilePromiseMetadataAndWrite(t *testing.T) {
 	replies := make(chan error, 1)
 	var provider id
 	// Finder keeps the provider beyond the drag session's autorelease pool.
-	withPool(func() { provider = retain(newMacFilePromise(file)) })
+	withPool(func() { provider = retain(newMacFilePromise(staging.Promise(t.Context(), file))) })
 	withPool(func() {
 		defer release(provider)
 		if provider == 0 {

@@ -28,14 +28,28 @@ row.DragData(data) // the same model, with an independent provider cache
 从原生 UI 窗口拖出需要下载或生成的文件时，按住鼠标主键，等指针移动超过拖动阈值后调用 `mygo.StartFileDrag`。
 
 ```go
-err := mygo.StartFileDrag(win, []transfer.FilePromise{
-    {Name: name, Size: size, Write: download}, // download 的签名为 func(io.Writer) error
-}, mygo.DragOptions{})
+func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc, error) {
+    ctx, cancel := context.WithCancel(context.Background())
+    err := mygo.StartFileDrag(ctx, win, []transfer.FilePromise{
+        {Name: name, Size: size, Write: download},
+    }, mygo.DragOptions{})
+    if err != nil {
+        cancel()
+        return nil, err
+    }
+    return cancel, nil
+}
 ```
 
 macOS 的 Finder 和 Windows 的资源管理器可以接收一个或多个普通文件，操作为复制。请将 `LocalOperations` 留空。其他平台可以用 `errors.Is(err, errors.ErrUnsupported)` 判断是否需要显示下载按钮。
 
 悬停或在放下前取消时不会调用 `Write`。放下后，接收方请求文件内容时，MyGo 才会在后台调用 `Write`。不同文件可以并发写入。`DragOptions.Done` 在主线程上报告手势结束，接收方可能在此之后才请求文件。请保留下载所需的资源，并在 `Write` 中处理传输错误。
+
+`download` 的签名为 `func(context.Context, io.Writer) error`。将收到的 context 传给网络请求。如果读取可能阻塞，请在收到取消信号时中断读取，例如关闭该任务独占的连接。
+
+在下载任务中保存返回的 `cancel`。放下后仍可调用它取消整批文件，任务结束时也要调用它释放资源。如果在放下成功的 `Done` 回调中调用 `cancel`，接收方后续的请求会失败。
+
+`win.CancelDataDrag()` 只作用于当前手势，取消手势也会取消这次拖动的写入。应用正常退出时，MyGo 会取消未完成的写入并等待清理临时文件。忽略取消信号的下载函数可能继续运行，直到函数返回或进程结束。
 
 ## 剪贴板格式发现与读取
 
