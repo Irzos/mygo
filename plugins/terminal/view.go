@@ -689,7 +689,7 @@ func (v *view) update(now time.Time, all bool) {
 	}
 	held := t.held
 	if !held {
-		t.rs.BeginUpdate(t.term)
+		t.stateForUpdate().BeginUpdate(t.term)
 	}
 	v.scrollbar = t.term.Scrollbar()
 	contrast := t.opts.MinimumContrast

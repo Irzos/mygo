@@ -632,6 +632,7 @@ type Terminal struct {
 	// program's synchronized update (mode 2026) holds.
 	rmu       sync.Mutex
 	rs        *vt.RenderState
+	rsStale   bool // History read the dirty rows (mu)
 	held      bool
 	heldSince time.Time
 
@@ -1525,12 +1526,26 @@ func (t *Terminal) viewResize(s gridSize) func(int, int) {
 	return nil
 }
 
+// stateForUpdate returns the view's render state with mu and rmu held.
+// After History it needs a full copy. Keep the old one until the next
+// update as a synchronized update may still be showing it.
+func (t *Terminal) stateForUpdate() *vt.RenderState {
+	if t.rsStale {
+		if rs, err := vt.NewRenderState(); err == nil {
+			t.rs.Free()
+			t.rs = rs
+			t.rsStale = false
+		}
+	}
+	return t.rs
+}
+
 // renderHold starts or ends a program's synchronized update, during which
 // frames show the screen as it was when it started; t.mu is held.
 func (t *Terminal) renderHold(held bool) {
 	t.rmu.Lock()
 	if held && t.rs != nil {
-		t.rs.Update(t.term)
+		t.stateForUpdate().Update(t.term)
 		t.heldSince = time.Now()
 	}
 	t.held = held
