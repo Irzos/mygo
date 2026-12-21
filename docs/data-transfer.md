@@ -44,6 +44,29 @@ paths encoded as escaped file URLs; `Data.Files` accepts local paths only,
 ignoring remote authorities and non-file URLs. Files are neither read nor
 deleted. Use one item per path (`FileData` does this automatically).
 
+## Promised files in Finder and Explorer
+
+To drag a download or a generated file from a native UI window, call
+`mygo.StartFileDrag` once the pointer crosses the drag threshold with the
+primary button down.
+
+```go
+err := mygo.StartFileDrag(win, []transfer.FilePromise{
+    {Name: name, Size: size, Write: download}, // download takes an io.Writer and returns an error.
+}, mygo.DragOptions{})
+```
+
+Finder on macOS and Explorer on Windows can copy one or more regular
+files. Leave `LocalOperations` unset. On other platforms, check
+`errors.Is(err, errors.ErrUnsupported)` to offer a download button.
+
+Hovering and canceling before a drop leave the writers idle. Each
+`Write` runs on a goroutine when the destination asks for the file.
+Different files can be requested concurrently. `DragOptions.Done`
+reports the end of the gesture on the main thread. The destination
+may request files later, so keep the download resources available
+and report transfer errors from `Write`.
+
 ## Clipboard discovery and reading
 
 `Clipboard.Formats` returns portable names without requesting representations.
@@ -183,9 +206,9 @@ resources, and keeps serving eager bytes while the app runs.
 Foreign clipboard representations are limited to 64 MiB each. Foreign Windows HGLOBAL
 custom data without a byte-length convention may contain allocator padding;
 use an encoding with its own length when interoperating with such sources.
-Virtual files and file-content promises are outside the current model. Go
-values used by `Drag(value)` are process-local; their temporary drag registry
-token is rejected by clipboard writes and omitted from clipboard discovery.
+File promises are available for drags only. Go values used by `Drag(value)`
+are process-local. Clipboard writes reject their temporary registry token
+and clipboard discovery omits it.
 
 The [clipboard example](../examples/clipboard) copies and drags a note as text,
 HTML and lazy JSON, shows provider invocation/release counts, pastes file lists

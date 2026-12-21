@@ -38,3 +38,5 @@ func launchExecutable(path string, options platform.LaunchOptions, done func(err
 }
 
 func supportsSessionProxy() bool { return win.SessionProxySupported() }
+
+var fileDragStarter = win.FileDragStarter
