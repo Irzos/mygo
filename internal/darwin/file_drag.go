@@ -109,21 +109,10 @@ func replyFilePromise(handler uintptr, err error) {
 }
 
 func fulfillMacFilePromise(url id, file platform.FilePromise) error {
-	coordinator := send(send(class("NSFileCoordinator"), "alloc"), "initWithFilePresenter:", 0)
-	defer release(coordinator)
-	var writeErr error
-	var nativeErr id
-	accessor := newBlock(func(_ objc.Block, coordinatedURL id) {
-		path := objc.Send[string](coordinatedURL, sel("fileSystemRepresentation"))
-		writeErr = installMacFilePromise(path, file)
-	})
-	defer accessor.Release()
-	send(coordinator, "coordinateWritingItemAtURL:options:error:byAccessor:",
-		uintptr(url), 0, uintptr(unsafe.Pointer(&nativeErr)), uintptr(accessor))
-	if nativeErr != 0 {
-		return nsError(nativeErr)
-	}
-	return writeErr
+	// NSFilePromiseReceiver already coordinates the write. A second
+	// coordinator can block until we call the completion handler.
+	path := objc.Send[string](url, sel("fileSystemRepresentation"))
+	return installMacFilePromise(path, file)
 }
 
 func installMacFilePromise(path string, file platform.FilePromise) error {
@@ -141,7 +130,8 @@ func installMacFilePromise(path string, file platform.FilePromise) error {
 	rename := mustDlsym(purego.RTLD_DEFAULT, "renamex_np")
 	if r, _, errno := purego.SyscallN(rename, uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), renameExcl); int32(r) != 0 {
 		os.Remove(staged)
-		return &os.LinkError{Op: "rename", Old: staged, New: path, Err: syscall.Errno(errno)}
+		// Darwin errno is a 32-bit int. The upper bits returned by purego can be nonzero.
+		return &os.LinkError{Op: "rename", Old: staged, New: path, Err: syscall.Errno(uint32(errno))}
 	}
 	return nil
 }
