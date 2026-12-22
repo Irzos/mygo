@@ -40,4 +40,5 @@ jobs:
       - name: Native file promises and receiver
         run: go test -v -count=1 -timeout=5m -run FilePromise ./internal/${{ matrix.backend }}
       - name: Drag lifecycle, cancellation and staging
+        if: ${{ !cancelled() }}
         run: go test -v -count=1 -timeout=5m -run 'FileDrag|FilePromise|FileStaging' . ./internal/platform

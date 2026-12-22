@@ -57,14 +57,20 @@ func macDropFiles(mode string) map[string]string {
 	return files
 }
 
-// AppKit needs the process main thread. As in the WebKit store test,
-// run the native part in a fresh process during initialization.
+// Keep the child on the process main thread, but start AppKit only after
+// package initialization. Callbacks from its worker threads wait for Go
+// to finish initialization before they can enter the reader block.
 func init() {
+	if os.Getenv("MYGO_TEST_RECEIVE_PROMISES") != "" {
+		runtime.LockOSThread()
+	}
+}
+
+func TestMain(m *testing.M) {
 	mode := os.Getenv("MYGO_TEST_RECEIVE_PROMISES")
 	if mode == "" {
-		return
+		os.Exit(m.Run())
 	}
-	runtime.LockOSThread()
 	load()
 	var err error
 	withPool(func() { err = receiveMacPromises(mode, os.Getenv("MYGO_TEST_DROP_DIR")) })
