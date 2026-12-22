@@ -187,7 +187,12 @@ func filePromiseDescriptors(files []platform.FilePromise) ([]byte, error) {
 	binary.LittleEndian.PutUint32(b, uint32(len(files)))
 	for i, file := range files {
 		name := utf16.Encode([]rune(file.Name))
-		if !filepath.IsLocal(file.Name) || len(name) >= 260 || strings.ContainsAny(file.Name, "/\\:*?\"<>|") ||
+		// IsLocal follows the host's rules for names like NUL.txt. Check
+		// the stem too so a drag offers the same names on every Windows version.
+		stem, _, _ := strings.Cut(file.Name, ".")
+		stem = strings.TrimRight(stem, " ")
+		if !filepath.IsLocal(file.Name) || (stem != "" && !filepath.IsLocal(stem)) ||
+			len(name) >= 260 || strings.ContainsAny(file.Name, "/\\:*?\"<>|") ||
 			strings.ContainsFunc(file.Name, func(r rune) bool { return r < 32 }) ||
 			strings.TrimRight(file.Name, ". ") != file.Name {
 			return nil, fmt.Errorf("mygo: invalid Windows promised filename %q", file.Name)

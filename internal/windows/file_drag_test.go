@@ -42,9 +42,14 @@ func TestFilePromiseDescriptors(t *testing.T) {
 	if name := binary.LittleEndian.Uint16(first[72:]); name != '文' {
 		t.Errorf("filename starts with %q", rune(name))
 	}
-	for _, name := range []string{"../escape", "a:b", "NUL.txt", "trailing. ", "invalid\x01"} {
+	for _, name := range []string{"../escape", "a:b", "NUL.txt", "cOn.log.txt", "LPT1 .dat", "trailing. ", "invalid\x01"} {
 		if _, err := filePromiseDescriptors([]platform.FilePromise{{Name: name}}); err == nil {
 			t.Errorf("accepted Windows filename %q", name)
+		}
+	}
+	for _, name := range []string{".env", "null.txt", "company.log"} {
+		if _, err := filePromiseDescriptors([]platform.FilePromise{{Name: name}}); err != nil {
+			t.Errorf("rejected Windows filename %q: %v", name, err)
 		}
 	}
 }
