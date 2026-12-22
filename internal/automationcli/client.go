@@ -25,9 +25,10 @@ func dial(path string, deadline time.Time) (*client, error) {
 	if a, ok := strings.CutPrefix(path, "tcp:"); ok {
 		network, addr = "tcp", a
 	}
-	conn, err := net.Dial(network, addr)
+	d := net.Dialer{Deadline: deadline}
+	conn, err := d.Dial(network, addr)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach the app at %s (did it quit? is MYGO_AUTOMATION set and the plugin imported?): %v", path, err)
+		return nil, fmt.Errorf("cannot reach the app at %s (did it quit? is the plugin imported?): %w", path, err)
 	}
 	conn.SetDeadline(deadline)
 	return &client{conn: conn, r: bufio.NewReader(conn)}, nil

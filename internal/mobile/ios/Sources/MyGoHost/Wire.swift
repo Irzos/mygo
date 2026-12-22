@@ -198,6 +198,7 @@ public struct CreateWindowCall {
     public var parent: Int = 0
     public var viewType: String = ""
     public var viewArgs: String = ""
+    public var store: Int = 0
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
@@ -219,6 +220,7 @@ public struct CreateWindowCall {
         parent = r.int()
         viewType = r.string()
         viewArgs = r.string()
+        store = r.int()
     }
 }
 
@@ -677,10 +679,14 @@ public struct OpenURLReply {
 public struct SecretGetCall {
     public var service: String = ""
     public var account: String = ""
+    public var req: Int = 0
+    public var prompt: String = ""
     public init() {}
     init(_ r: inout WireReader) {
         service = r.string()
         account = r.string()
+        req = r.int()
+        prompt = r.string()
     }
 }
 
@@ -688,11 +694,15 @@ public struct SecretGetReply {
     public var value: [UInt8] = []
     public var found: Bool = false
     public var error: String = ""
+    public var code: Int = 0
+    public var pending: Bool = false
     public init() {}
     func encode(_ w: inout WireWriter) {
         w.bytes(value)
         w.bool(found)
         w.string(error)
+        w.int(code)
+        w.bool(pending)
     }
 }
 
@@ -700,19 +710,29 @@ public struct SecretSetCall {
     public var service: String = ""
     public var account: String = ""
     public var value: [UInt8] = []
+    public var thisDeviceOnly: Bool = false
+    public var presence: Int = 0
+    public var req: Int = 0
     public init() {}
     init(_ r: inout WireReader) {
         service = r.string()
         account = r.string()
         value = r.bytes()
+        thisDeviceOnly = r.bool()
+        presence = r.int()
+        req = r.int()
     }
 }
 
 public struct SecretSetReply {
     public var error: String = ""
+    public var code: Int = 0
+    public var pending: Bool = false
     public init() {}
     func encode(_ w: inout WireWriter) {
         w.string(error)
+        w.int(code)
+        w.bool(pending)
     }
 }
 
@@ -1118,6 +1138,7 @@ public struct TextMetricsReply {
     public var ascent: Double = 0
     public var descent: Double = 0
     public var xHeight: Double = 0
+    public var capHeight: Double = 0
     public var underlinePosition: Double = 0
     public var underlineThickness: Double = 0
     public var strikePosition: Double = 0
@@ -1126,6 +1147,7 @@ public struct TextMetricsReply {
         w.float(ascent)
         w.float(descent)
         w.float(xHeight)
+        w.float(capHeight)
         w.float(underlinePosition)
         w.float(underlineThickness)
         w.float(strikePosition)
@@ -1408,6 +1430,114 @@ public struct PictureInPictureRestoredCall {
     }
 }
 
+public struct SetAppBadgeCall {
+    public var count: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        count = r.int()
+    }
+}
+
+public struct NewDataStoreCall {
+    public var id: String = ""
+    public var ephemeral: Bool = false
+    public init() {}
+    init(_ r: inout WireReader) {
+        id = r.string()
+        ephemeral = r.bool()
+    }
+}
+
+public struct NewDataStoreReply {
+    public var store: Int = 0
+    public var error: String = ""
+    public init() {}
+    func encode(_ w: inout WireWriter) {
+        w.int(store)
+        w.string(error)
+    }
+}
+
+public struct CloseDataStoreCall {
+    public var store: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        store = r.int()
+    }
+}
+
+public struct ListCookiesCall {
+    public var req: Int = 0
+    public var store: Int = 0
+    public var url: String = ""
+    public init() {}
+    init(_ r: inout WireReader) {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+    }
+}
+
+public struct SetCookieCall {
+    public var req: Int = 0
+    public var store: Int = 0
+    public var url: String = ""
+    public var name: String = ""
+    public var value: String = ""
+    public var attributes: String = ""
+    public var domain: String = ""
+    public var path: String = ""
+    public var secure: Bool = false
+    public var httpOnly: Bool = false
+    public var sameSite: String = ""
+    public init() {}
+    init(_ r: inout WireReader) {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+        name = r.string()
+        value = r.string()
+        attributes = r.string()
+        domain = r.string()
+        path = r.string()
+        secure = r.bool()
+        httpOnly = r.bool()
+        sameSite = r.string()
+    }
+}
+
+public struct DeleteCookieCall {
+    public var req: Int = 0
+    public var store: Int = 0
+    public var url: String = ""
+    public var name: String = ""
+    public var domain: String = ""
+    public var path: String = ""
+    public var attributes: String = ""
+    public init() {}
+    init(_ r: inout WireReader) {
+        req = r.int()
+        store = r.int()
+        url = r.string()
+        name = r.string()
+        domain = r.string()
+        path = r.string()
+        attributes = r.string()
+    }
+}
+
+public struct ClearSiteDataCall {
+    public var req: Int = 0
+    public var store: Int = 0
+    public var types: Int = 0
+    public init() {}
+    init(_ r: inout WireReader) {
+        req = r.int()
+        store = r.int()
+        types = r.int()
+    }
+}
+
 /// The calls Go makes of the host, on the main thread.
 public protocol HostCalls: AnyObject {
     /// the app's bundle and the system's settings, asked once at start
@@ -1422,7 +1552,7 @@ public protocol HostCalls: AnyObject {
     func screen() -> ScreenReply
     /// a line the app wrote to its standard output or error
     func log(_ c: LogCall)
-    /// the screen's content: a web view, or a surface for native UI
+    /// the screen's content: a web view, in the data store Store (NewDataStore; 0 for the default one), or a surface for native UI
     func createWindow(_ c: CreateWindowCall) -> CreateWindowReply
     /// the window's content presented its first frame
     func firstFrame(_ c: FirstFrameCall)
@@ -1479,7 +1609,9 @@ public protocol HostCalls: AnyObject {
     func setClipboardText(_ c: SetClipboardTextCall)
     /// opens a URL in the app the system has for it
     func openURL(_ c: OpenURLCall) -> OpenURLReply
+    /// the secret, or Pending when reading it asks the user (Prompt the reason): SecretResult answers Req then; Code: 1 canceled, 2 invalidated, 3 unsupported
     func secretGet(_ c: SecretGetCall) -> SecretGetReply
+    /// Presence: 0 none, 1 the user (biometry or passcode), 2 biometry as enrolled; Code as SecretGet's; Pending when the host stores it off its UI thread: SecretResult answers Req then
     func secretSet(_ c: SecretSetCall) -> SecretSetReply
     func secretDelete(_ c: SecretDeleteCall) -> SecretDeleteReply
     /// a local notification; NotifyDone answers once the system has it
@@ -1535,7 +1667,7 @@ public protocol HostCalls: AnyObject {
     /// the system's magnifier of what is at a point
     func showMagnifier(_ c: ShowMagnifierCall)
     func hideMagnifier(_ c: HideMagnifierCall)
-    /// the metrics of a font (Android's Paint): ascent and descent, x-height, underline and strikethrough
+    /// the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough
     func textMetrics(_ c: TextMetricsCall) -> TextMetricsReply
     /// how wide each of Texts is in a font, kerned unless NoKern
     func measureText(_ c: MeasureTextCall) -> MeasureTextReply
@@ -1567,6 +1699,20 @@ public protocol HostCalls: AnyObject {
     func togglePictureInPicture(_ c: TogglePictureInPictureCall)
     /// the app shows Player's video again: the system may finish restoring it
     func pictureInPictureRestored(_ c: PictureInPictureRestoredCall)
+    /// the count on the app's icon (iOS) or launcher (Android); zero clears it. Not shown unless the person allows badges
+    func setAppBadge(_ c: SetAppBadgeCall)
+    /// a website data store of a session: kept on disk under ID, a UUID, unless Ephemeral; Store numbers it, Error says why there is none
+    func newDataStore(_ c: NewDataStoreCall) -> NewDataStoreReply
+    /// the end of the app's use of a store, which goes once no web view uses it
+    func closeDataStore(_ c: CloseDataStoreCall)
+    /// the store's cookies as lines of a Set-Cookie header's form (name=value; domain=…; path=…; expires=…; secure; httponly; samesite=…): every cookie, or with URL those a request to it sends
+    func listCookies(_ c: ListCookiesCall)
+    /// a cookie to set, Name=Value with the Attributes of a Set-Cookie header (Path, SameSite, and Domain, Expires, Secure and HttpOnly when set) as a response from URL would; the other fields are what the cookie must be, which a store checks where it parses the attributes itself
+    func setCookie(_ c: SetCookieCall)
+    /// the cookie of Name, Domain and Path to delete, if any; a store that can only set cookies sets Name= with the Attributes, which expire it, as a response from URL
+    func deleteCookie(_ c: DeleteCookieCall)
+    /// the data of Types (platform.SiteData) to delete from the store, whatever its age
+    func clearSiteData(_ c: ClearSiteDataCall)
 }
 
 /// Runs a call on h and encodes its reply, nil for a call not waited for.
@@ -1867,6 +2013,27 @@ public func dispatchCall(_ h: HostCalls, _ buf: UnsafeRawBufferPointer) -> [UInt
         return nil
     case 98:
         h.pictureInPictureRestored(PictureInPictureRestoredCall(&r))
+        return nil
+    case 99:
+        h.setAppBadge(SetAppBadgeCall(&r))
+        return nil
+    case 100:
+        h.newDataStore(NewDataStoreCall(&r)).encode(&w)
+        return w.buf
+    case 101:
+        h.closeDataStore(CloseDataStoreCall(&r))
+        return nil
+    case 102:
+        h.listCookies(ListCookiesCall(&r))
+        return nil
+    case 103:
+        h.setCookie(SetCookieCall(&r))
+        return nil
+    case 104:
+        h.deleteCookie(DeleteCookieCall(&r))
+        return nil
+    case 105:
+        h.clearSiteData(ClearSiteDataCall(&r))
         return nil
     default:
         return nil
@@ -2200,16 +2367,27 @@ public enum Event {
         w.string(error)
         return w.buf
     }
-    public static func notificationClicked(notificationID: String) -> [UInt8] {
+    /// the answer to a SecretGet or SecretSet that was Pending, on any thread
+    public static func secretResult(req: Int, value: [UInt8], found: Bool, error: String, code: Int) -> [UInt8] {
         var w = WireWriter()
         w.uvarint(43)
+        w.int(req)
+        w.bytes(value)
+        w.bool(found)
+        w.string(error)
+        w.int(code)
+        return w.buf
+    }
+    public static func notificationClicked(notificationID: String) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(44)
         w.string(notificationID)
         return w.buf
     }
     /// the display refreshes: draw a frame if one was asked for; Time is the target presentation timestamp in seconds of the host's monotonic clock, or 0
     public static func frame(id: Int, time: Double) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(44)
+        w.uvarint(45)
         w.int(id)
         w.float(time)
         return w.buf
@@ -2217,7 +2395,7 @@ public enum Event {
     /// the native surface to draw on (a CAMetalLayer, an ANativeWindow), 0 when gone
     public static func surfaceChanged(id: Int, handle: Int, width: Double, height: Double, scale: Double, refresh: Double) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(45)
+        w.uvarint(46)
         w.int(id)
         w.int(handle)
         w.float(width)
@@ -2229,14 +2407,14 @@ public enum Event {
     /// the native surface goes: the host waits for Go to let go of it
     public static func surfaceDestroyed(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(46)
+        w.uvarint(47)
         w.int(id)
         return w.buf
     }
     /// a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Time is seconds of the host's monotonic clock, and pen angles are degrees
     public static func touch(id: Int, pointer: Int, phase: String, kind: String, x: Double, y: Double, pressure: Double, buttons: Int, time: Double, tiltX: Int, tiltY: Int, twist: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(47)
+        w.uvarint(48)
         w.int(id)
         w.int(pointer)
         w.string(phase)
@@ -2254,7 +2432,7 @@ public enum Event {
     /// a mouse's or a trackpad's scrolling, in DIPs
     public static func scroll(id: Int, x: Double, y: Double, dx: Double, dy: Double, precise: Bool, phase: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(48)
+        w.uvarint(49)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2267,7 +2445,7 @@ public enum Event {
     /// a hardware keyboard's key: Down, its name (as ui names keys) and the text it types
     public static func key(id: Int, down: Bool, key: String, text: String, mods: Int, repeated: Bool) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(49)
+        w.uvarint(50)
         w.int(id)
         w.bool(down)
         w.string(key)
@@ -2279,7 +2457,7 @@ public enum Event {
     /// the keyboard put Text in Start to End of the document, or with no range in place of the marked text or the selection; answers TextStateReply
     public static func textReplace(id: Int, hasRange: Bool, start: Int, end: Int, text: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(50)
+        w.uvarint(51)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2290,7 +2468,7 @@ public enum Event {
     /// the input method composes Text over Start to End, or with no range over the marked text or the selection; SelStart and SelEnd are in Text; answers TextStateReply
     public static func textMark(id: Int, hasRange: Bool, start: Int, end: Int, text: String, selStart: Int, selEnd: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(51)
+        w.uvarint(52)
         w.int(id)
         w.bool(hasRange)
         w.int(start)
@@ -2303,14 +2481,14 @@ public enum Event {
     /// the marked text stays as text; answers TextStateReply
     public static func textUnmark(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(52)
+        w.uvarint(53)
         w.int(id)
         return w.buf
     }
     /// the keyboard deleted Before units before the selection and After after it; answers TextStateReply
     public static func textDelete(id: Int, before: Int, after: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(53)
+        w.uvarint(54)
         w.int(id)
         w.int(before)
         w.int(after)
@@ -2319,7 +2497,7 @@ public enum Event {
     /// the keyboard moved the selection; answers TextStateReply
     public static func textSelect(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(54)
+        w.uvarint(55)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2328,7 +2506,7 @@ public enum Event {
     /// an editing action of the keyboard or the edit menu: "newline", "tab", "deleteBackward", "deleteForward", "cut", "copy", "paste", "selectAll", "left", …; answers TextStateReply
     public static func textCommand(id: Int, command: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(55)
+        w.uvarint(56)
         w.int(id)
         w.string(command)
         return w.buf
@@ -2336,14 +2514,14 @@ public enum Event {
     /// the text around the selection, and the selection
     public static func textState(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(56)
+        w.uvarint(57)
         w.int(id)
         return w.buf
     }
     /// a part of the document outside the text the host has
     public static func textRange(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(57)
+        w.uvarint(58)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2352,7 +2530,7 @@ public enum Event {
     /// where the range is on screen: its first line's rectangle
     public static func textBounds(id: Int, start: Int, end: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(58)
+        w.uvarint(59)
         w.int(id)
         w.int(start)
         w.int(end)
@@ -2361,7 +2539,7 @@ public enum Event {
     /// the offset nearest a point of the window
     public static func textIndexAt(id: Int, x: Double, y: Double) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(59)
+        w.uvarint(60)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2370,21 +2548,21 @@ public enum Event {
     /// the keyboard went away
     public static func textInputEnded(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(60)
+        w.uvarint(61)
         w.int(id)
         return w.buf
     }
     /// the accessible elements, encoded as Nodes: for each, its ID, parent, role, label, value, hint, frame and actions
     public static func accessibilityTree(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(61)
+        w.uvarint(62)
         w.int(id)
         return w.buf
     }
     /// an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …
     public static func accessibilityAction(id: Int, node: Int, action: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(62)
+        w.uvarint(63)
         w.int(id)
         w.int(node)
         w.string(action)
@@ -2393,14 +2571,14 @@ public enum Event {
     /// the sheet left the screen: dragged away, tapped outside, back, or DismissSheet
     public static func sheetDismissed(id: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(63)
+        w.uvarint(64)
         w.int(id)
         return w.buf
     }
     /// the user moved a sheet to Detents[Index]
     public static func sheetDetent(id: Int, index: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(64)
+        w.uvarint(65)
         w.int(id)
         w.int(index)
         return w.buf
@@ -2408,7 +2586,7 @@ public enum Event {
     /// whether the content of window ID takes a vertical finger drag at (X, Y) in direction DY (> 0 down, < 0 up)
     public static func scrollsAt(id: Int, x: Double, y: Double, dy: Double) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(65)
+        w.uvarint(66)
         w.int(id)
         w.float(x)
         w.float(y)
@@ -2418,7 +2596,7 @@ public enum Event {
     /// Player's video went into or out of picture in picture
     public static func pictureInPictureChanged(player: Int, active: Bool) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(66)
+        w.uvarint(67)
         w.int(player)
         w.bool(active)
         return w.buf
@@ -2426,14 +2604,14 @@ public enum Event {
     /// the user asked for Player's video back from picture in picture; the host completes it on PictureInPictureRestored
     public static func pictureInPictureRestore(player: Int) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(67)
+        w.uvarint(68)
         w.int(player)
         return w.buf
     }
     /// text or a link shared with the app on Android
     public static func openShare(text: String, url: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(68)
+        w.uvarint(69)
         w.string(text)
         w.string(url)
         return w.buf
@@ -2441,9 +2619,19 @@ public enum Event {
     /// the user tapped the back button of the screen with Key and PreventPop on iOS
     public static func stackPopAttempt(id: Int, key: String) -> [UInt8] {
         var w = WireWriter()
-        w.uvarint(69)
+        w.uvarint(70)
         w.int(id)
         w.string(key)
+        return w.buf
+    }
+    /// the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked
+    public static func siteDataDone(req: Int, cookies: [String], error: String, unsupported: Bool) -> [UInt8] {
+        var w = WireWriter()
+        w.uvarint(71)
+        w.int(req)
+        w.strings(cookies)
+        w.string(error)
+        w.bool(unsupported)
         return w.buf
     }
 }

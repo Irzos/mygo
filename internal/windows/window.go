@@ -63,6 +63,11 @@ type window struct {
 	// (newWindowRequested).
 	reloadAdopted bool
 
+	// sharing is what Share shows the share window for (share.go), and
+	// shareCleanup forgets it as the window goes.
+	sharing      *sharing
+	shareCleanup func()
+
 	minW, minH, maxW, maxH int // DIPs
 	aspect                 float64
 	sizing                 func(r *rect, edge uint32) // set by SetAspectRatio, so only apps that call it link the aspect math
@@ -74,7 +79,7 @@ type window struct {
 	topEdge                uintptr     // the window over the top resize border of one without a caption (topedge.go), or 0
 	sideEdges              [3]uintptr  // the windows over its left, right and bottom borders on Windows 10 (topedge.go), or 0
 	noRedirect             bool        // no redirection bitmap, for a material behind the page
-	frameInset             int32       // how wide the borders of one without a caption were on Windows 10, which frameCalcSize gives to the client area (sideBorders), and its side edges are
+	frameInset             int32       // how wide the borders of one without a caption were on Windows 10, which frameCalcSize gives to the client area (sideBorders); the side edges take half
 	fullScreen             bool
 	fullByApp              bool     // the app asked for the full screen; the page's own does not end it
 	pageFull               bool     // the page has an element full screen (webview.go)
@@ -129,7 +134,19 @@ type window struct {
 	placement        platform.WebViewPlacement
 	pageAt           [2]float32
 	pageScale        [2]float32
-	corners          uintptr
+	// band is where the page of a web view with ScrollToContainer taller
+	// than tallestPage shows from, in pixels, as it last told; bandKept
+	// tells that bandScript keeps it at bandAsked, banding that it was
+	// asked and has not answered, bandWorld is the world bandScript told
+	// from, in the page shown, and bandGen counts the pages it told from,
+	// to drop an answer of the page before.
+	band      float32
+	bandAsked float32
+	banding   bool
+	bandKept  bool
+	bandWorld int
+	bandGen   int
+	corners   uintptr
 	// effect fades the page itself, where the placement says it does not
 	// show whole, which the clip visual's sub-tree is composed by.
 	effect         uintptr
@@ -201,6 +218,21 @@ type window struct {
 	// flyout for another app's window, which draws the window inactive
 	// though the flyout still shows (keepsActive).
 	flyoutLeft bool
+
+	// fileChooserIntercept is whether Page.OnFileChooser wants CDP file
+	// chooser interception on this page; fileChooserActive is what was
+	// last acknowledged by WebView2, fileChooserSubscribed whether
+	// Page.fileChooserOpened has a receiver, fileChooserInFlight whether
+	// a CDP toggle is currently in flight, fileChooserWaiters callbacks
+	// waiting for the toggle to settle, and fileChooserGen counts
+	// navigations and choosers so a deferred dialog does not write into a
+	// stale document or superseded request.
+	fileChooserIntercept  bool
+	fileChooserActive     bool
+	fileChooserSubscribed bool
+	fileChooserInFlight   bool
+	fileChooserWaiters    []func()
+	fileChooserGen        uint64
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
@@ -1231,7 +1263,7 @@ func (w *window) frameCalcSize(wp, lp uintptr) uintptr {
 // active, whatever the content: it showed as a frame around it (#916,
 // #3197, #3528). There the borders go to the client area, where the
 // content covers them, and side edges resize the window (topedge.go):
-// windows above the content as wide as the borders were, as no message of
+// windows above the content half as wide as the borders were, as no message of
 // the window could answer for a webview's window, WebView2's, of another
 // process. With no borders left, the frame SetHasShadow extends a pixel
 // into the client area brings DWM's shadow back. Flyouts, which never
@@ -1297,6 +1329,10 @@ func (w *window) cleanup() {
 		w.bgBrush = 0
 	}
 	w.freeIcons()
+	if w.shareCleanup != nil {
+		w.shareCleanup()
+		w.shareCleanup = nil
+	}
 	delete(w.b.windows, w.hwnd)
 }
 

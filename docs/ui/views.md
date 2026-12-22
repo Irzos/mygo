@@ -266,6 +266,29 @@ signals (`c.Theme()`, `c.Preferences()`, `c.Zoom()`, `c.Modifiers()`,
 `c.Direction()`) are reported the same; `ui.Untrack(c.Theme)` reads one
 once on purpose.
 
+`Get` subscribes only what is running to subscribe: a binding, memo or
+effect, or a `Watch`'s compute. Anywhere else (a handler, a `Watch`'s
+apply, a goroutine's `Post`, a test) it reads the value now and is
+reported nowhere. So an accessor of the app's model reads with `Get`
+once, for every caller, rather than in a pair of a following and a
+peeking twin:
+
+```go
+// statusOf is machine name's status: followed where a memo or binding
+// calls it, read once in a handler, a Watch's apply or a test.
+func (a *App) statusOf(name string) string { return a.machines.Get()[name].Status }
+
+label := ui.NewMemo(func() string { return name + ": " + a.statusOf(name) }) // follows
+ui.Button("Check").OnClick(func() { check(name, a.statusOf(name)) })         // reads now
+```
+
+Called in a component's body, it reads once and is reported, which is
+what the report is for: bind it instead (`ui.Text(func() string { return
+a.statusOf(name) })`), or say the read is once with `Peek` or
+`ui.Untrack` at that place. MyGo does not export whether something is
+being tracked: an accessor that peeked when nothing tracks would read
+once in a body without the report.
+
 ## Structure that changes
 
 A plain `if` or `for` in a view runs once. Structure that changes as

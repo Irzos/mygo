@@ -174,6 +174,19 @@ ui.Textf("%d items", count)                   // follows count
 
 开发构建会记录这类读取及其发生的位置，[检查器](inspector.md)把它们列为问题，[`Tester.Untracked`](testing.md) 返回它们，从而让测试因此失败。`Peek` 有意地只读取一次信号，不会被报告，如处理器读取它要操作的状态时那样。
 
+`Get` 只让正在运行的订阅者订阅：绑定、记忆值或 effect，或 `Watch` 的 compute。在其他地方（处理器、`Watch` 的 apply、goroutine 的 `Post`、测试），它读取当下的值，也不会被报告。因此应用模型的访问器只用 `Get` 读取一次，供所有调用者使用，而不必写成一对孪生函数，一个跟随、一个 peek：
+
+```go
+// statusOf is machine name's status: followed where a memo or binding
+// calls it, read once in a handler, a Watch's apply or a test.
+func (a *App) statusOf(name string) string { return a.machines.Get()[name].Status }
+
+label := ui.NewMemo(func() string { return name + ": " + a.statusOf(name) }) // follows
+ui.Button("Check").OnClick(func() { check(name, a.statusOf(name)) })         // reads now
+```
+
+在组件主体中调用它时，它只读取一次并被报告，这正是报告的用途：改为绑定它（`ui.Text(func() string { return a.statusOf(name) })`），或在那个位置用 `Peek` 或 `ui.Untrack` 表明只读取一次。MyGo 不导出当前是否在追踪：一个在无人追踪时改用 peek 的访问器，会在主体中只读取一次而不被报告。
+
 ## 会变化的结构
 
 视图中普通的 `if` 或 `for` 只运行一次。随信号变化的结构由 `ui.Show`、`ui.For` 和 `ui.Dynamic` 创建，它们把元素放在调用它们的位置，并让元素保持最新。

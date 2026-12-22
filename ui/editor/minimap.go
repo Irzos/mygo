@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -80,8 +81,9 @@ func Minimap(st *State) ui.Element {
 	// Assistive technology reads the editor, not its picture, as VS Code
 	// hides its minimap (aria-hidden).
 	m.el = ui.Box().Role(ui.RoleNone)
-	// A press leaves the keyboard where it is, as in the editor.
-	m.el.KeepFocus().OnScroll(m.wheel).OnPointer(m.pointer).
+	// A press leaves the keyboard where it is, as in the editor; a finger
+	// drags it down and up, not what drags that way around it.
+	m.el.KeepFocus().OnScroll(m.wheel).DragAxis(style.Vertical).OnPointer(m.pointer).
 		OnClick(m.clickBetween)
 	m.el.Placer(m)
 	ed.minimaps = append(ed.minimaps, m)
@@ -242,7 +244,7 @@ func (m *minimap) addRow() {
 	m.el.Children(func() {
 		r.el = ui.Box().Role(ui.RoleNone)
 	})
-	r.el.KeepFocus().
+	r.el.KeepFocus().DragAxis(style.Vertical).
 		OnPointer(m.pointer).
 		OnClick(func() {
 			if !m.st.minimapDrag.moved {

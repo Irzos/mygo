@@ -86,7 +86,10 @@ func TestLinkIconWraps(t *testing.T) {
 		var icon ui.Rect
 		var clicked string
 		o := linkIcons(&icon)
-		o.OnLink = func(url string) { clicked = url }
+		o.OnLink = func(url string) bool {
+			clicked = url
+			return true
+		}
 		tt := ui.NewTester(func() {
 			ui.Column().Style(style.Width(260)).Children(func() { View(src, o) })
 		}, 300, 200)

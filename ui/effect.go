@@ -285,6 +285,12 @@ func (p *Painter) ShapeText(s string, st style.Attr, width float32) *TextLayout 
 	return p.e.ctx.ShapeText(s, st, width)
 }
 
+// ShapeRichText lays spans out as Context.ShapeRichText does, in the
+// painter's text system: the window's, or that of RenderDraw.
+func (p *Painter) ShapeRichText(spans []Span, st style.Attr, width float32) *TextLayout {
+	return p.e.ctx.ShapeRichText(spans, st, width)
+}
+
 // ElementEffect draws an element in place of the element as it is, from
 // its content, rendered with its children into a layer of its own
 // (Element.Effect): a shader of package ui/shader (shader.Effect).
@@ -329,6 +335,7 @@ type effectState struct {
 	ring   bool
 	theme  *Theme
 	drawn  bool
+	stale  bool // content changed in a frame that did not draw the layer
 	// atlases are the generations of the glyph atlases its glyphs are
 	// in: atlases that made room since moved them, or left them out.
 	atlases [2]uint64
@@ -544,6 +551,7 @@ func (p *Painter) copyLayer(st *effectState) *effectState {
 		c = &effectState{}
 		p.copies[st] = c
 	}
+	c.stale = c.stale || st.stale
 	c.fx, c.cache, c.slide, c.freeze, c.blur, c.group = st.fx, st.cache, st.slide, st.freeze, st.blur, st.group
 	return c
 }
@@ -614,7 +622,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 	redraw := !st.drawn || st.atlases != atlases || st.bmp.w != w || st.bmp.h != h || st.x0 != fx || st.y0 != fy || st.scale != s ||
 		!st.look.equal(&look) || st.ring != ring || st.theme != e.theme
 	if !redraw && !st.freeze {
-		redraw = n.dirty&(dirtyPaint|dirtyPaint<<16) != 0
+		redraw = st.stale || n.dirty&(dirtyPaint|dirtyPaint<<16) != 0
 	}
 	if redraw {
 		switch img := st.img; {
@@ -658,8 +666,13 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		if slideOnly && hasLayerBlocker(ls) {
 			st.apart = true
 			p.flatten(id, st)
+			// What is inside painted into the layer just now, whose scene
+			// its ranges are of, though the layer never drew before: it
+			// paints anew in the window's.
+			e.forgetPaint(id)
 			return false
 		}
+		st.stale = false
 		st.img.Changed()
 		p.s.Canvases = append(p.s.Canvases, st.img)
 		st.x0, st.y0, st.scale, st.look, st.ring, st.theme, st.drawn = fx, fy, s, look, ring, e.theme, true

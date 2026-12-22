@@ -7,10 +7,13 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/font/gofont/gomono"
 )
 
 func TestCoreTextSyntheticItalic(t *testing.T) {
@@ -832,4 +835,107 @@ func shapedWithWindows(t *testing.T, text []rune, style Style, spans []Span, wid
 	e := s.engine().(*coreText)
 	e.resetScratch()
 	return cloneLines(e.shape(text, style, spans, width, false, wholeWords))
+}
+
+// Alternate cached base attributes with temporary tracking/kerning attributes:
+// neither may contaminate the other, including their language and direction,
+// and a cache hit does not rebuild attribute keys or allocate a language tag.
+func TestCoreTextCachedAttributes(t *testing.T) {
+	s := newSystem()
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		for _, rtl := range []bool{false, true} {
+			base := Params{Text: "直骨 AV fi 123", Style: Style{Size: 14, Lang: lang}, RTL: rtl}
+			want := s.Shape(base)
+			for _, style := range []Style{
+				{Size: 14, Lang: lang, LetterSpacing: 2},
+				{Size: 14, Lang: lang, Features: "kern=0"},
+				base.Style,
+			} {
+				p := base
+				p.Style = style
+				warm := s.Shape(p)
+				e := s.eng.(*coreText)
+				for _, attrs := range e.attrs {
+					ct.release(attrs)
+				}
+				clear(e.attrs)
+				fresh := s.Shape(p)
+				if !reflect.DeepEqual(warm, fresh) {
+					t.Fatalf("cached attributes changed layout: lang %s rtl %v style %+v", lang, rtl, style)
+				}
+			}
+			if got := s.Shape(base); !reflect.DeepEqual(got, want) {
+				t.Fatal("temporary attributes contaminated the base layout")
+			}
+		}
+	}
+
+	// On a cached base hit with a language tag, newTypesetter must reuse the
+	// cached dictionary directly without rebuilding keys or allocating a
+	// temporary language tag (so it allocates no more than a lang-less hit).
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*coreText)
+	st := Style{Size: 14, Lang: "zh-Hans"}
+	font := e.ctFont(st)
+	runes := []rune("直骨 AV")
+	u16 := make([]uint16, len(runes))
+	for i, r := range runes {
+		u16[i] = uint16(r)
+	}
+	if ts := e.newTypesetter(font, u16, runes, st, nil, false, ""); ts != 0 {
+		ct.release(ts)
+	}
+	if ts := e.newTypesetter(font, u16, runes, st, nil, false, st.Lang); ts != 0 {
+		ct.release(ts)
+	}
+	e.keys = e.keys[:0]
+	allocsNoLang := testing.AllocsPerRun(50, func() {
+		if ts := e.newTypesetter(font, u16, runes, st, nil, false, ""); ts != 0 {
+			ct.release(ts)
+		}
+	})
+	allocsLang := testing.AllocsPerRun(50, func() {
+		if ts := e.newTypesetter(font, u16, runes, st, nil, false, st.Lang); ts != 0 {
+			ct.release(ts)
+		}
+	})
+	if len(e.keys) != 0 {
+		t.Fatalf("cache hit rebuilt %d attribute keys, want 0", len(e.keys))
+	}
+	if allocsLang > allocsNoLang {
+		t.Fatalf("cached lang hit allocated %.1f times vs %.1f without lang", allocsLang, allocsNoLang)
+	}
+}
+
+// Core Text reads a registered font's data where the app keeps it, as
+// DirectWrite does (TestDWriteRegisterKeepsFontDataInPlace): a copy of
+// it in a CFData took the font's size again outside Go's heap, for as
+// long as the app ran. The CFData Core Text reads points at the data,
+// which stays pinned, and text still lays out with the font. Go Mono is
+// monospaced, so "iiiiiiii" is as wide as "mmmmmmmm" only in it.
+func TestCoreTextRegisterKeepsFontDataInPlace(t *testing.T) {
+	const family = "MyGo Test In Place Mono"
+	data := slices.Clone(gomono.TTF) // on the heap, which register pins
+	s := newSystem()
+	if err := s.RegisterFont(data, family); err != nil {
+		t.Fatal(err)
+	}
+	width := func(text string) float32 {
+		return s.Layout(Params{Text: text, Style: Style{Size: 20, Family: family}}).Lines[0].Width
+	}
+	if i, m := width("iiiiiiii"), width("mmmmmmmm"); i < m-0.5 || i > m+0.5 {
+		t.Errorf("text does not use the registered font: %v wide, %v in it", i, m)
+	}
+	pinnedFonts.mu.Lock()
+	pinned := pinnedFonts.pinned[&data[0]]
+	pinnedFonts.mu.Unlock()
+	if !pinned {
+		t.Error("the font's data is not pinned")
+	}
+	d := cfFontData(data)
+	defer ct.release(d)
+	if p, n := ct.dataGetBytePtr(d), ct.dataGetLength(d); p != &data[0] || n != len(data) {
+		t.Errorf("the CFData holds %d bytes at %p; want the font's %d at %p: it copied them", n, p, len(data), &data[0])
+	}
 }

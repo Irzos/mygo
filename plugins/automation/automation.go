@@ -5,56 +5,53 @@ package automation
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/automationdiscovery"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
 )
 
-// init arranges for the content of every native UI window to come to the
-// plugin as it attaches, and defers opening MYGO_AUTOMATION until the app is
-// ready.
+const desktop = runtime.GOOS == "darwin" || runtime.GOOS == "linux" || runtime.GOOS == "windows"
+
+// Attach before any ready callback can open a window. A process that
+// never runs the app leaves neither a socket nor a discovery record.
 func init() {
-	if runtime.GOOS == "android" {
-		// Android's host sets the environment after this package's init, as
-		// the library has to load to run anything: the variable shows by the
-		// time the app is ready, before any window opens.
-		a := newApp()
-		surface.Automate = a.attached
-		mygo.App.WhenReady(func() {
-			close(a.ready)
-			if path := os.Getenv("MYGO_AUTOMATION"); path != "" {
-				a.listen(path)
-			}
-		})
-		return
-	}
-	path := os.Getenv("MYGO_AUTOMATION")
-	if path == "" {
+	if !desktop && runtime.GOOS != "android" && os.Getenv("MYGO_AUTOMATION") == "" {
 		return
 	}
 	a := newApp()
-	// Setting a function pointer has no side effects. Keep it available before
-	// OnReady and WhenReady callbacks can create windows. The target stays in
-	// a.targets until the listener starts below.
 	surface.Automate = a.attached
 	mygo.App.WhenReady(func() {
-		if a.listen(path) {
-			close(a.ready)
-		}
+		// Listen on the next turn so the app's own WhenReady callbacks
+		// finish creating initial windows before clients can connect.
+		mygo.App.WhenReady(func() {
+			// Read the address after main's checks. Android's host also
+			// sets the environment only after the library loads.
+			if path := os.Getenv("MYGO_AUTOMATION"); path != "" || desktop {
+				a.listen(path)
+			}
+		})
 	})
 }
 
 func newApp() *app {
-	return &app{ready: make(chan struct{}), targets: map[*mygo.Window]target{}}
+	return &app{targets: map[*mygo.Window]target{}}
 }
 
-// listen serves requests on the socket at path, and reports whether it can.
+// listen serves an explicit socket, or advertises a desktop instance.
 func (a *app) listen(path string) bool {
-	l, err := listen(path)
+	var l net.Listener
+	var err error
+	if desktop && path == "" {
+		l, err = a.discover()
+	} else {
+		l, err = listen(path)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mygo: automation:", err)
 		return false
@@ -66,8 +63,7 @@ func (a *app) listen(path string) bool {
 
 // app drives the running app's windows.
 type app struct {
-	// ready is closed once the app has launched: requests wait for it.
-	ready chan struct{}
+	identity automationdiscovery.Identity
 	// targets are the windows of native UI, by window. Main thread only.
 	targets map[*mygo.Window]target
 }
@@ -96,9 +92,8 @@ func (a *app) attached(conn *surface.Conn, content surface.Automated) {
 
 var errQuit = errors.New("the app quit")
 
-// onMain runs fn on the main thread, once the app has launched.
+// onMain runs fn on the main thread unless the app has quit.
 func (a *app) onMain(fn func()) error {
-	<-a.ready
 	ran := false
 	mygo.RunOnMain(func() {
 		fn()
@@ -113,7 +108,6 @@ func (a *app) onMain(fn func()) error {
 // window returns the window of the ID, or for 0 the focused window, else
 // the first.
 func (a *app) window(id int) (*mygo.Window, error) {
-	<-a.ready
 	if id != 0 {
 		if w := mygo.WindowByID(id); w != nil && !w.IsDestroyed() {
 			return w, nil
@@ -152,6 +146,9 @@ func (a *app) content(id int, fn func(w *mygo.Window, t target) error) error {
 	}
 	return ferr
 }
+
+// instance answers without the UI thread, even if that thread is busy.
+func (a *app) instance() automationdiscovery.Identity { return a.identity }
 
 func (a *app) windows() ([]windowInfo, error) {
 	var out []windowInfo
@@ -195,10 +192,13 @@ func (a *app) tree(id int) (window int, tree *platform.AccessTree, keys map[uint
 // act gives the content an action of assistive technology, as the
 // backend gives it those of the system's. In a window out of sight, the
 // frame that takes it builds at once (Automated.Settle).
-func (a *app) act(id int, ev platform.SurfaceEvent) error {
+func (a *app) act(id int, ev platform.SurfaceEvent, key []byte) error {
 	return a.content(id, func(w *mygo.Window, t target) error {
 		t.content.Settle()
-		tree, _ := t.content.AutomationTree()
+		tree, keys := t.content.AutomationTree()
+		if err := resolveAction(&ev, key, tree, keys); err != nil {
+			return err
+		}
 		for _, n := range tree.Nodes {
 			if n.ID == ev.ID {
 				t.conn.Event(ev)

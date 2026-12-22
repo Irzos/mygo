@@ -226,5 +226,6 @@
   "permissionBluetooth": "Bluetooth",
   "permissionMediaAppleMusic": "メディアとApple Music",
   "guideDrag": "{app}を上のリストにドラッグして{permission}を許可してください。",
-  "guideDragHint": "ドラッグ"
+  "guideDragHint": "ドラッグ",
+  "undoStep": "{step, select, typing {入力} paste {ペースト} cut {カット} deleteLines {行を削除} moveLines {行を移動} duplicate {複製} indent {インデント} comment {コメント} joinLines {行を結合} transpose {入れ替え} sortLines {行を並べ替え} changeCase {大文字/小文字の変更} trimWhitespace {末尾の空白を削除} replace {置換} replaceAll {すべてを置換} revert {変更の取り消し} completion {補完} snippet {スニペット} format {書式} link {リンク} other {}}"
 }

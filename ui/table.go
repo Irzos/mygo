@@ -143,6 +143,11 @@ type TableElement[T any, K comparable] struct {
 	// outline leaves Left and Right to an OutlineTable's rows, which they
 	// expand and collapse.
 	outline bool
+	// held is the column press waiting for release or drag alongside
+	// Rows.held (CellSelect).
+	held    bool
+	heldID  string
+	heldAll bool
 }
 
 // Table returns a table of items under a header of columns, a row for
@@ -584,7 +589,8 @@ func (tb *TableElement[T, K]) VirtualColumns() *TableElement[T, K] {
 // pointer over them show, as a source list's: a table not filling the
 // window's width, as in a sidebar or a card.
 func (tb *TableElement[T, K]) RoundRows() *TableElement[T, K] {
-	tb.Rows.setRowStyle(style.Of(tableRowStyle.get(), themedRadius(6)))
+	tb.Rows.rowStyle = style.Of(tableRowStyle.get(), themedRadius(6))
+	tb.Rows.setRowStyle()
 	return tb
 }
 
@@ -644,6 +650,20 @@ func (tb *TableElement[T, K]) DragLabel(fn func(rows []int) string) *TableElemen
 // right-click, as a List's MenuKeepsSelection does.
 func (tb *TableElement[T, K]) MenuKeepsSelection() *TableElement[T, K] {
 	tb.Rows.MenuKeepsSelection()
+	return tb
+}
+
+// Toggles makes a click on a row take it into the choice or out of it,
+// as a List's Toggles does.
+func (tb *TableElement[T, K]) Toggles() *TableElement[T, K] {
+	tb.Rows.Toggles()
+	return tb
+}
+
+// ToggleAt makes a click on a row toggle it only where fn reports true,
+// as a List's ToggleAt does: on a check box in the row's first cell.
+func (tb *TableElement[T, K]) ToggleAt(fn func(item T, at Point) bool) *TableElement[T, K] {
+	tb.Rows.ToggleAt(fn)
 	return tb
 }
 

@@ -370,7 +370,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 	pt.oldVer, pt.newVer = pt.old.Version(), pt.new.Version()
 	pt.old.setRestarts(pt.oldStarts)
 	pt.new.setRestarts(pt.newStarts)
-	d.Editable = false
+	d.Editable, d.EditableOriginal = false, false
 	d.showPatch(p, pt.old, pt.new, hunks)
 	d.partial = pt
 }
@@ -414,7 +414,7 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk) 
 	d.partial = nil
 	d.prepared = diffPrepared{}
 	m := &d.model
-	m.set(d.Old, d.New, !d.Editable, false)
+	m.set(d.Old, d.New, !d.editable(), false)
 	m.oldText, m.oldVer = d.Old.snapshot()
 	m.newText, m.newVer = d.New.snapshot()
 	m.hunks, m.words = hunks, nil

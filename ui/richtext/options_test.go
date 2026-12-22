@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -376,6 +377,30 @@ func TestRichTextCaretBlinks(t *testing.T) {
 	}
 }
 
+// The caret stops blinking after blinkFor with no key or move, as a text
+// input's does: it stays shown and the window sleeps, until a move starts
+// the blink again.
+func TestRichTextCaretStopsBlinkingWhenIdle(t *testing.T) {
+	tt, _ := richTester(t, NewDocument(Text{}))
+	tt.Type("hello")
+	shown := bytes.Clone(tt.Image().Pix)
+	tt.Advance(blinkFor + blinkInterval)
+	if !bytes.Equal(tt.Image().Pix, shown) {
+		t.Fatal("the caret does not stay shown once it stopped blinking")
+	}
+	from := tt.Stats().Frames
+	tt.Advance(10 * time.Second)
+	if n := tt.Stats().Frames - from; n != 0 {
+		t.Fatalf("%d frames in 10 s of an idle editor: the caret still blinks", n)
+	}
+	tt.Key(0, ui.KeyLeft)
+	tt.Key(0, ui.KeyRight)
+	tt.Advance(blinkInterval)
+	if bytes.Equal(tt.Image().Pix, shown) {
+		t.Fatal("the caret does not blink again after it moved")
+	}
+}
+
 // Between blinks no frame is asked for, and in a window drawn inactive,
 // none at all: the caret hides and stays hidden.
 func TestRichTextCaretSleeps(t *testing.T) {
@@ -534,8 +559,8 @@ func TestAccessTextRuns(t *testing.T) {
 	doc.SetSelection(6, 10)
 	tt.Frame()
 	var n *platform.AccessNode
-	for i := range tt.Access().Nodes {
-		if a := &tt.Access().Nodes[i]; a.Role == ui.RoleTextField {
+	for i := range uihook.AccessTree(tt).Nodes {
+		if a := &uihook.AccessTree(tt).Nodes[i]; a.Role == ui.RoleTextField {
 			n = a
 		}
 	}
@@ -575,7 +600,7 @@ func TestAccessTextRuns(t *testing.T) {
 	doc.SetSelection(5, 5)
 	doc.InsertText("!")
 	tt.Frame()
-	for _, a := range tt.Access().Nodes {
+	for _, a := range uihook.AccessTree(tt).Nodes {
 		if a.Role == ui.RoleTextField && a.Value != "Title!\nSome bold and a link." {
 			t.Errorf("after typing, the value is %q", a.Value)
 		}

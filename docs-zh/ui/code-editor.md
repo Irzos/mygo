@@ -52,6 +52,16 @@ if buf.Modified() {
 
 偏移量以 UTF-8 字节计，`Pos` 是从 0 开始的行号和字节列号：`Pos` 和 `Offset` 在两者之间转换，`Line`、`Slice` 和 `String` 读取文本。`Set` 以可撤销的编辑替换文本，`Reset` 替换文本而不留历史。
 
+每个撤销步骤都有一个名称，供“编辑”菜单显示“撤销键入”，如同 NSUndoManager 的操作名称：`UndoName` 和 `RedoName` 返回它，没有名称的步骤返回 ""。编辑器用窗口的语言为它自己做出的步骤命名（键入、粘贴、剪切、移动行、缩进、替换、补全……）。应用用 `NameStep` 为自己的步骤命名，在 `Transact` 中或在 `Edit` 之后调用：
+
+```go
+buf.Transact(func() {
+	buf.NameStep("Rename Symbol")
+	buf.Edit(edits...)
+})
+undo.SetLabel("Undo " + buf.UndoName())
+```
+
 `EditRemote` 在撤销历史之外应用在别处做出的编辑（例如来自另一台设备或一次合并）。撤销和重做继续作用于缓冲区自己在这些编辑之上的步骤：
 
 ```go
@@ -158,6 +168,7 @@ st.OnInput = func(ev editor.InputEvent) bool {
 - `NoScrollbarCarets` 隐藏垂直滚动条上的光标位置标记，保留滚动条滑块及更改、搜索和诊断标记。
 - `Font`（`editor.Font`）和 `LineHeight`（默认是 13 DIP 的等宽字体，1.5 倍行高）。
 - `CursorShape`（`CursorBar`、`CursorBlock`、`CursorUnderline`、`CursorNone`）。
+- `SmoothCaret` 让获得焦点的光标在按键移动到附近位置时平滑过渡。编辑、拖动选区、滚动跳转或系统开启减少动态效果时，光标立即定位。
 - `DiffBase`（`*editor.Buffer`）在行号栏中显示新增、修改和删除的标记（Cmd+F8 跳到下一处更改，Cmd+Alt+Z 还原更改）。
 - `ChangeColumn` 在 `DiffBase` 尚未设置时也保留标记所在的那一列，这样文件打开后才读到基准时，文字不会移动。
 - `ContextMenu func(m *ui.Menu)` 向上下文菜单追加自定义项。

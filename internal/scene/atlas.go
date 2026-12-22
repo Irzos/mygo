@@ -179,10 +179,10 @@ func (a *Atlas) Grow() bool {
 	return true
 }
 
-// Repack frees the atlas and allocates rects, lasting rectangles of it,
-// again, tallest first, moving their pixels along. It returns where each
-// went, or false, changing nothing, when they do not fit.
-func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
+// Repack allocates rects, lasting rectangles of the atlas, again in w×h
+// pixels, tallest first. It returns where each went, or false, changing
+// nothing, when they do not fit.
+func (a *Atlas) Repack(rects []image.Rectangle, w, h int) ([]image.Point, bool) {
 	order := make([]int, len(rects))
 	for i := range order {
 		order[i] = i
@@ -190,7 +190,7 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 	slices.SortFunc(order, func(i, j int) int {
 		return cmp.Or(cmp.Compare(rects[j].Dy(), rects[i].Dy()), cmp.Compare(rects[j].Dx(), rects[i].Dx()))
 	})
-	plan := Atlas{W: a.W, H: a.H, top: a.H}
+	plan := Atlas{W: w, H: h, top: h}
 	pos := make([]image.Point, len(rects))
 	for _, i := range order {
 		x, y, ok := plan.Alloc(rects[i].Dx(), rects[i].Dy())
@@ -199,6 +199,29 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
+	if w == a.W && h == a.H {
+		a.move(rects, pos)
+	} else {
+		// Copy straight into the smaller bitmap, releasing the old one.
+		pix := make([]byte, w*h*a.BPP)
+		for i, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := range r.Dy() {
+				dst := ((pos[i].Y+j)*w + pos[i].X) * a.BPP
+				src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
+				copy(pix[dst:][:row], a.Pix[src:][:row])
+			}
+		}
+		a.W, a.H, a.Pix = w, h, pix
+	}
+	a.shelves, a.bottom = plan.shelves, plan.bottom
+	a.ResetTransient()
+	a.changedAll()
+	return pos, true
+}
+
+// move repacks in place, saving the rectangles before overwriting them.
+func (a *Atlas) move(rects []image.Rectangle, pos []image.Point) {
 	saved := make([][]byte, len(rects))
 	for i, r := range rects {
 		row := r.Dx() * a.BPP
@@ -215,10 +238,6 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
 		}
 	}
-	a.shelves, a.bottom = plan.shelves, plan.bottom
-	a.ResetTransient()
-	a.changedAll()
-	return pos, true
 }
 
 // Reset empties the atlas: every allocation becomes invalid.

@@ -225,5 +225,6 @@
   "permissionBluetooth": "Bluetooth",
   "permissionMediaAppleMusic": "Media \u0026 Apple Music",
   "guideDrag": "Drag {app} to the list above to allow {permission}.",
-  "guideDragHint": "Drag"
+  "guideDragHint": "Drag",
+  "undoStep": "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {Duplicate} indent {Indent} comment {Comment} joinLines {Join Lines} transpose {Transpose} sortLines {Sort Lines} changeCase {Change Case} trimWhitespace {Trim Whitespace} replace {Replace} replaceAll {Replace All} revert {Revert} completion {Completion} snippet {Snippet} format {Format} link {Link} other {}}"
 }

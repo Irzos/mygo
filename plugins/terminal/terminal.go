@@ -169,6 +169,10 @@ type Options struct {
 	// takes the mouse gets the click instead, unless Shift is held.
 	// SetRightClick changes it.
 	RightClick RightClickAction
+	// ContextMenu lets the app add items after the terminal's own.
+	// It runs on the main thread when the terminal builds its context
+	// menu, after Clear. The app can add a separator with m.Separator().
+	ContextMenu func(m *ui.Menu)
 	// MiddleClickPaste pastes the clipboard on a middle-button press
 	// through the same path as the paste keys and clears the selection.
 	// A program that takes the mouse gets the click unless Shift is held.
@@ -237,6 +241,13 @@ type Options struct {
 	// differ from the callback's snapshot. Use OnExit or Done for the end
 	// of the session.
 	OnShellStatus func(status ShellStatus)
+	// OnProgramStatus enables OSC 7501 reports and answers queries from
+	// programs. It receives a copy of ProgramStatuses when the final set
+	// changes after a chunk of output or at session end, empty when the
+	// last record goes away. It runs unlocked as OnShellStatus does.
+	// Calls may nest or overlap, so ProgramStatuses may already differ
+	// from the callback's snapshot.
+	OnProgramStatus func(statuses []ProgramStatus)
 	// OnResize reports changes to the columns or rows returned by Size.
 	// It runs synchronously on the main thread for a view, or in the
 	// caller of Resize or ResizePixels, with the terminal unlocked.
@@ -278,6 +289,10 @@ type Options struct {
 	// it, over the view.
 	OnHoverLink func(link string, path bool, at ui.Rect)
 
+	// DisableLinkClick turns off Command+click (Control+click elsewhere)
+	// and link previews. A program tracking the mouse gets the click as
+	// it would over ordinary text. SetLinkClickEnabled changes this.
+	DisableLinkClick bool
 	// OpenLink takes what a Command+click (Control+click elsewhere)
 	// opens: a hyperlink (OSC 8), a URL printed as text, or, only with
 	// OpenLink set, a file path printed as text (absolute, ~/, ./ or ../,
@@ -450,7 +465,7 @@ type RightClickAction int
 
 const (
 	// RightClickContextMenu shows the context menu: Copy, Paste, Select
-	// All and Clear.
+	// All, Clear and any items added by Options.ContextMenu.
 	RightClickContextMenu RightClickAction = iota
 	// RightClickPaste lets go of the selection and pastes.
 	RightClickPaste
@@ -621,6 +636,7 @@ type Terminal struct {
 	// program's synchronized update (mode 2026) holds.
 	rmu       sync.Mutex
 	rs        *vt.RenderState
+	rsStale   bool // rs needs a full copy (mu and rmu; see shareDirty)
 	held      bool
 	heldSince time.Time
 
@@ -661,6 +677,9 @@ func New(opts Options) (*Terminal, error) {
 	}
 	opts.Font.Features = append([]string(nil), opts.Font.Features...)
 	t := &Terminal{opts: opts, done: make(chan struct{})}
+	if opts.OnProgramStatus != nil {
+		t.prompt.programs = &programTracker{}
+	}
 	t.binds = keybinds(&opts)
 	t.size = gridSize{80, 24, 8, 16}
 	var err error
@@ -901,6 +920,7 @@ func (t *Terminal) write(p []byte) {
 	var title string
 	var dir string
 	var oldShell, shell ShellStatus
+	var programVersion uint64
 	onDirChange := t.opts.OnDirChange
 	onShellStatus := t.opts.OnShellStatus
 	if t.term != nil {
@@ -908,16 +928,19 @@ func (t *Terminal) write(p []byte) {
 		if runtime.GOOS == "windows" {
 			t.input.track(p)
 		}
-		if t.opts.ShellIntegration || onShellStatus != nil {
+		if t.opts.ShellIntegration || onShellStatus != nil || t.prompt.programs != nil {
 			oldShell = t.prompt.status
 			var resume func(int) bool
 			written := 0
+			writeThrough := func(end int) {
+				t.term.Write(p[written:end])
+				written = end
+			}
 			if t.opts.ShellIntegration && t.opts.Conn != nil {
 				resume = func(end int) bool {
 					// Apply the reset at the mark in the stream. The output
 					// after it can set modes of its own in the same read.
-					t.term.Write(p[written:end])
-					written = end
+					writeThrough(end)
 					if t.term.AltScreen() {
 						return false
 					}
@@ -925,7 +948,15 @@ func (t *Terminal) write(p []byte) {
 					return true
 				}
 			}
-			t.prompt.feed(p, resume)
+			t.prompt.feed(p, resume, func(end int) {
+				// Device attributes and other replies must stay in order
+				// on either side of a program's query.
+				writeThrough(end)
+				t.in.push([]byte(programReply))
+			})
+			if t.prompt.programs != nil {
+				programVersion = t.prompt.programs.changes()
+			}
 			shell = t.prompt.status
 			p = p[written:]
 		}
@@ -949,6 +980,9 @@ func (t *Terminal) write(p []byte) {
 	}
 	if onShellStatus != nil && shell != oldShell {
 		onShellStatus(shell)
+	}
+	if programVersion != 0 {
+		t.notifyProgramStatus(programVersion)
 	}
 	t.redraw()
 }
@@ -1026,6 +1060,15 @@ func (t *Terminal) finish() {
 		if t.shellDir != "" {
 			os.RemoveAll(t.shellDir)
 		}
+		if programs := t.prompt.programs; programs != nil {
+			t.mu.Lock()
+			programs.expire()
+			version := programs.changes()
+			t.mu.Unlock()
+			if version != 0 {
+				t.notifyProgramStatus(version)
+			}
+		}
 		close(t.done)
 		t.in.close()
 		if t.opts.OnExit != nil {
@@ -1052,6 +1095,9 @@ func (t *Terminal) ExitCode() int { return int(t.code.Load()) }
 func (t *Terminal) ShellStatus() ShellStatus {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.opts.ShellIntegration && t.opts.OnShellStatus == nil {
+		return ShellStatus{}
+	}
 	return t.prompt.status
 }
 
@@ -1125,6 +1171,15 @@ func (t *Terminal) SetRightClick(action RightClickAction) {
 	t.mu.Lock()
 	t.opts.RightClick = action
 	t.mu.Unlock()
+}
+
+// SetLinkClickEnabled enables or disables link clicks and previews.
+// They start enabled unless Options.DisableLinkClick is set.
+func (t *Terminal) SetLinkClickEnabled(enabled bool) {
+	t.mu.Lock()
+	t.opts.DisableLinkClick = !enabled
+	t.mu.Unlock()
+	t.redraw()
 }
 
 // SetScrollMultiplier changes how far the wheel and the touchpad scroll,
@@ -1484,12 +1539,44 @@ func (t *Terminal) viewResize(s gridSize) func(int, int) {
 	return nil
 }
 
+// shareDirty is called with t.mu held before a render state of its own
+// reads the terminal (History, a Mirror's frame). The first render state
+// to update takes the rows the terminal marked changed, and the view's
+// would miss them: it takes them now, or, while a synchronized update
+// holds its frame, copies the terminal whole on its next update.
+func (t *Terminal) shareDirty() {
+	t.rmu.Lock()
+	defer t.rmu.Unlock()
+	switch {
+	case t.rs == nil:
+	case t.held || t.rsStale:
+		t.rsStale = true
+	default:
+		t.rs.Update(t.term)
+	}
+}
+
+// stateForUpdate returns the view's render state with mu and rmu held: a
+// new one, which copies the terminal whole, when another render state
+// took the rows it needed while a synchronized update held its frame,
+// kept until now as that frame showed.
+func (t *Terminal) stateForUpdate() *vt.RenderState {
+	if t.rsStale {
+		if rs, err := vt.NewRenderState(); err == nil {
+			t.rs.Free()
+			t.rs = rs
+			t.rsStale = false
+		}
+	}
+	return t.rs
+}
+
 // renderHold starts or ends a program's synchronized update, during which
 // frames show the screen as it was when it started; t.mu is held.
 func (t *Terminal) renderHold(held bool) {
 	t.rmu.Lock()
 	if held && t.rs != nil {
-		t.rs.Update(t.term)
+		t.stateForUpdate().Update(t.term)
 		t.heldSince = time.Now()
 	}
 	t.held = held

@@ -38,7 +38,9 @@ func (el Element) Measure(fn func(maxW, maxH float32) (w, h float32)) Element {
 // its Measure function measures again. In a List, the list places its
 // rows again, and the rows below move if its height changed. An element
 // with a Placer places its children again, without laying out what is
-// around it: as it scrolls, or what it shows changes.
+// around it: as it scrolls, or what it shows changes. Sized by its
+// content, it is measured again when its ContentSize changed, and what
+// is around it lays out, in the same frame.
 func (el Element) Relayout() {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -124,7 +126,8 @@ func (c textClient) inputState() platform.TextInputState {
 // it has it (OnKey hears the keys). A tc with a method PointerCursor(x, y
 // float32) Cursor tells the cursor where the pointer is over the element
 // or what is in it, at (x, y) in the element's box, 0 for the element's
-// own: a hand over a link. One with a method Command(name string, run
+// own: a hand over a link. Over an element inside it that sets a cursor,
+// that one shows. One with a method Command(name string, run
 // bool) bool takes the commands of the Edit and Format menus while it has
 // the focus ("copy", "paste", "bold", "alignCenter"…, as
 // platform.SurfaceCommand names them), which on macOS take their keys
@@ -428,7 +431,8 @@ func ShapeText(s string, attrs style.Attr, width float32) *TextLayout {
 	if size == 0 {
 		size = defaultFontSize()
 	}
-	return text.Shared().Layout(shapeParams(s, st, st.Font, size, width))
+	sys := text.Shared()
+	return sys.Layout(shapeParams(sys, s, st, st.Font, size, width))
 }
 
 // ScrollEvent is the wheel or a touchpad scrolling over an element.

@@ -12,6 +12,20 @@ import (
 	"github.com/egoist/mygo/apptest"
 )
 
+// mainHelper, when set by a test file, handles subprocess helper modes
+// before TestMain enters apptest.Run.
+var mainHelper func() (int, bool)
+
+// TestMain runs the tests inside the app, on the fake desktop.
+func TestMain(m *testing.M) {
+	if mainHelper != nil {
+		if code, ok := mainHelper(); ok {
+			os.Exit(code)
+		}
+	}
+	os.Exit(apptest.Run(m))
+}
+
 // start resets what the fake desktop recorded and opens the app's inbox,
 // which the test leaves behind closed.
 func start(t *testing.T) *mail {
@@ -259,4 +273,10 @@ func TestWindowsClosed(t *testing.T) {
 	if got := apptest.Windows(); len(got) != 2 || got[1] != b.inbox {
 		t.Errorf("windows %v after the last closed", got)
 	}
+}
+
+// TestInstallIdempotent verifies Install is a no-op once the fake desktop
+// is already installed.
+func TestInstallIdempotent(t *testing.T) {
+	apptest.Install()
 }

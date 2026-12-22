@@ -85,7 +85,7 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 	// A read-only editor is a client too, which input methods leave
 	// (ReadOnly), for the pointer's cursor (PointerCursor).
 	root.TextInputClient(ed)
-	root.Access(ed.accessibility)
+	root.Multiline(true).AccessText(ed.accessText)
 	if _, diff := opts().decor.(*diffSide); diff {
 		// Its lines in view, each read as what it is.
 		if ed.accessLinesFn == nil {
@@ -145,6 +145,9 @@ func (ed *editor) detach() {
 		ed.unwatch = nil
 	}
 	ed.stopBlink()
+	ed.caretGlide = nil
+	ed.gesture = gesture{}
+	ed.scrollbar = scrollbarDrag{}
 	ed.root, ed.content, ed.overlay, ed.c = ui.Element{}, ui.Element{}, ui.Element{}, nil
 	ed.rows = nil
 }
@@ -176,9 +179,9 @@ func (ed *editor) followBuffer(c *ui.Context, edit bool) {
 			return
 		}
 		if !edit {
-			// The highlighter found tokens anew: brackets may be in
-			// strings now, or out of them.
-			ed.view.depths = bracketDepths{}
+			// The highlighter found tokens anew: cached lines may have
+			// new tokens and brackets may be in strings now, or out.
+			ed.view.syncHLRev()
 		}
 		ed.update()
 	})
@@ -326,7 +329,7 @@ func (ed *editor) Place(w, h float32) {
 		ed.find.update(ed)
 	}
 	if ed.blinkAgain {
-		ed.blinkStart, ed.blinkAgain = ed.frameNow, false
+		ed.blinkAgain = false
 		ed.caretsOn = true
 		ed.startBlink()
 	}
@@ -653,6 +656,7 @@ func (ed *editor) optionsKey() uint64 {
 	h.int(int(o.indent))
 	h.bool(o.wrap)
 	h.int(o.wrapColumn)
+	h.int(int(o.textAlign))
 	h.int(int(o.lineNumbers))
 	h.int(int(o.whitespace))
 	h.int(len(o.wrapGuides))
@@ -794,7 +798,7 @@ func (ed *editor) rowKey(line int, g lineGeometry) uint64 {
 		}
 	}
 	// The gutter: the number, the caret's line, marks, folds, changes.
-	cur := v.text.LineOf(ed.primary().head)
+	cur := f.primaryLine
 	n := line + 1
 	if ed.o.decor != nil {
 		n = ed.o.decor.number(line)
@@ -845,7 +849,7 @@ func (ed *editor) rowKey(line int, g lineGeometry) uint64 {
 	}
 	// The selections, compositions, matches, brackets, diagnostics and the
 	// link on the line.
-	for _, s := range ed.sels {
+	for _, s := range selectionsIn(ed.sels, a, z) {
 		if !s.empty() && s.end() >= a && s.start() <= z {
 			h.int(max(s.start(), a-1) - a)
 			h.int(min(s.end(), z+1) - a)
@@ -929,14 +933,36 @@ func (ed *editor) overlayKey() uint64 {
 	h.bool(ed.caretsOn)
 	h.bool(ed.focused)
 	h.int(int(ed.o.cursorShape))
+	if ed.o.smoothCaret {
+		h.bool(true)
+		h.bool(ed.gesture.active)
+		h.bool(ed.markedActive)
+	}
 	h.f32(ed.r.W)
 	h.f32(ed.r.H)
 	h.f64(ed.scrollY)
 	h.f32(ed.scrollX)
 	h.f32(ed.textX)
 	if ed.caretsOn || ed.o.cursorShape == CursorBlock {
+		var a, z int
+		visibleOnly := len(ed.sels) > maxScrollbarCarets
+		if visibleOnly {
+			a, z = ed.view.text.LineStart(ed.shown[0]), ed.view.text.LineEnd(ed.shown[1])
+		}
 		for _, s := range ed.sels {
+			if visibleOnly && (s.head < a || s.head > z) {
+				// These carets neither paint nor mark the scrollbar.
+				// Keep their line and shape measurements, but do not
+				// calculate geometry just to hash an invisible caret.
+				ed.keepOffscreenCaret(s.head)
+				continue
+			}
 			cr, ok := ed.caretRect(s.head)
+			if ed.o.smoothCaret {
+				h.int(s.id)
+				h.int(s.head)
+				h.bool(s.empty())
+			}
 			h.bool(ok)
 			h.f32(cr.X)
 			h.f32(cr.Y)
@@ -1012,7 +1038,7 @@ func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 		return 0
 	}
 	ed.followOptions()
-	if ed.input(InputEvent{Kind: InputPointerMove, X: x, Y: y, Mods: ed.c.Modifiers(), Time: ed.now()}) {
+	if ed.input(InputEvent{Kind: InputPointerMove, X: x, Y: y, Button: -1, Mods: ed.c.Modifiers(), Time: ed.now()}) {
 		ed.afterInput()
 	}
 	ed.armHover()
@@ -1020,6 +1046,10 @@ func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	case ed.link[1] > ed.link[0], y < ed.stickyHeight():
 		return style.CursorPointer
 	case ed.region == regionText:
+		// A fold's placeholder unfolds when clicked (pointerDown).
+		if _, ok := ed.foldPlaceholderAt(ed.toContent(x, y)); ok {
+			return style.CursorPointer
+		}
 		return style.CursorText
 	}
 	return style.CursorDefault
@@ -1056,13 +1086,13 @@ func (ed *editor) onFocus(on bool) {
 	if ed.focusHook != nil {
 		ed.focusHook(on)
 	}
-	ed.blinkStart = ed.now()
 	if on {
 		ed.caretsOn = true
 		ed.startBlink()
 	} else {
 		ed.stopBlink()
 		ed.caretsOn = false
+		ed.caretGlide = nil
 		// A press on a completion takes the focus as it chooses it: the
 		// list closes after, if the editor has not the keyboard again.
 		if ed.c != nil {
@@ -1103,13 +1133,19 @@ func (ed *editor) now() time.Time {
 // blinkInterval is how long the caret shows and hides, as Zed's.
 const blinkInterval = 500 * time.Millisecond
 
-// startBlink shows the carets, and blinks them from now on while the
-// editor has the keyboard.
+// blinkFor is how long the carets blink after a key typed, a move of the
+// caret or the focus coming: then they stay shown, and the window sleeps.
+const blinkFor = 30 * time.Second
+
+// startBlink shows the carets, and blinks them from now on for blinkFor
+// while the editor has the keyboard, then leaves them shown so the window
+// sleeps.
 func (ed *editor) startBlink() {
 	ed.stopBlink()
 	if ed.c == nil || !ed.focused || ed.o.cursorShape == CursorNone {
 		return
 	}
+	ed.blinkStart = ed.now()
 	ed.blinkGen++
 	gen := ed.blinkGen
 	var tick func()
@@ -1117,14 +1153,29 @@ func (ed *editor) startBlink() {
 		if gen != ed.blinkGen || ed.c == nil {
 			return
 		}
-		if ed.gesture.active {
-			ed.caretsOn = true
-		} else {
-			ed.caretsOn = !ed.caretsOn
+		ed.blinkCancel = nil
+		if !ed.focused || ed.o.cursorShape == CursorNone {
+			return
 		}
-		ed.overlayPainted = 0
-		if ed.overlay.Valid() {
-			ed.overlay.Repaint()
+		if ed.now().Sub(ed.blinkStart) >= blinkFor {
+			// It has blinked long enough: the carets stay shown, asking
+			// for no frames until a key or a move starts them again.
+			if !ed.caretsOn {
+				ed.caretsOn = true
+				ed.overlayPainted = 0
+				if ed.overlay.Valid() {
+					ed.overlay.Repaint()
+				}
+			}
+			return
+		}
+		on := ed.gesture.active || !ed.caretsOn
+		if on != ed.caretsOn {
+			ed.caretsOn = on
+			ed.overlayPainted = 0
+			if ed.overlay.Valid() {
+				ed.overlay.Repaint()
+			}
 		}
 		ed.blinkCancel = ed.c.After(blinkInterval, tick)
 	}

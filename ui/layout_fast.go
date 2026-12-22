@@ -377,6 +377,9 @@ func (e *engine) contentHeightFast(id nodeID, m *layMeta, cw float32) (h float32
 	}
 	sx := m.flags&lmScrollX != 0
 	if sx {
+		if e.hasScrollBound(id, true) {
+			return 0, false, false
+		}
 		cw = inf
 	}
 	if m.flags&lmRow == 0 {
@@ -903,6 +906,13 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 			sm := &metas[sn.rstyle&styleSlotMask]
 			if sm.flags&lmOutOfFlow == 0 && sm.flags&(lmHasOrder|lmHasCollapse|lmHasAutoMargin) != 0 {
 				return 0, 0, false, false
+			}
+			// A minimum or maximum height in percent is of the scrollport
+			// here, which flex resolves.
+			if sm.flags&(lmOutOfFlow|lmHasMinMaxH) == lmHasMinMaxH && m.flags&lmScrollY != 0 {
+				if cs := &e.styles.list[sn.rstyle&styleSlotMask]; hasPercent(cs.MinHeight) || hasPercent(cs.MaxHeight) {
+					return 0, 0, false, false
+				}
 			}
 		}
 		if hasGroups {

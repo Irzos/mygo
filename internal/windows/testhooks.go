@@ -1074,6 +1074,15 @@ func TestMaximizedRects(hwnd uintptr) (window, shown, client, monitor, work [4]i
 // from borders outside it.
 func TestSideEdges() bool { return !windows11() }
 
+// TestFrameInset reports the Windows 10 border thickness absorbed into the
+// client area of a captionless window (frameCalcSize), in pixels.
+func TestFrameInset(hwnd uintptr) int32 {
+	if w := theBackend.windows[hwnd]; w != nil {
+		return w.frameInset
+	}
+	return 0
+}
+
 // TestHitTest reports what Windows' hit test answers at a point of a
 // window, in pixels from the top-left of its client area (negative from
 // the right or the bottom): the answer of the topmost visible window
@@ -1162,6 +1171,23 @@ func TestGDIObjects() int {
 	process, _ := syscall.GetCurrentProcess()
 	n, _, _ := user32.NewProc("GetGuiResources").Call(uintptr(process), grGDIObjects)
 	return int(n)
+}
+
+// TestClickPage left-clicks (x, y), in CSS pixels, in the page of a
+// window's web view, with the mouse events of the DevTools protocol, as a
+// mouse does. It reports false for a window without a web view.
+func TestClickPage(hwnd uintptr, x, y float64) bool {
+	w := theBackend.windows[hwnd]
+	if w == nil || w.webview == 0 {
+		return false
+	}
+	w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":"mousePressed","x":%g,"y":%g,"button":"left","buttons":1,"clickCount":1}`, x, y), func(string, error) {
+		if w.closed || w.webview == 0 {
+			return
+		}
+		w.devtools("Input.dispatchMouseEvent", fmt.Sprintf(`{"type":"mouseReleased","x":%g,"y":%g,"button":"left","buttons":0,"clickCount":1}`, x, y), nil)
+	})
+	return true
 }
 
 // TestRightClickPage right-clicks (x, y), in CSS pixels, in the page of a

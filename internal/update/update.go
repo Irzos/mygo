@@ -15,8 +15,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/egoist/mygo/internal/update/version"
 )
 
 // Manifest describes the latest version of an app for one target (such as
@@ -190,101 +193,30 @@ func VerifyFile(key ed25519.PublicKey, f File, digest []byte, signature string) 
 
 // Compare compares versions such as 1.2.3 and 1.3.0-beta.1 like semantic
 // versioning does: numbers numerically, a pre-release before its release.
-func Compare(a, b string) int {
-	a, b = strings.TrimPrefix(a, "v"), strings.TrimPrefix(b, "v")
-	a, _, _ = strings.Cut(a, "+")
-	b, _, _ = strings.Cut(b, "+")
-	ar, apre, _ := strings.Cut(a, "-")
-	br, bpre, _ := strings.Cut(b, "-")
-	if c := compareFields(ar, br); c != 0 {
-		return c
-	}
-	switch {
-	case apre == bpre:
-		return 0
-	case apre == "":
-		return 1
-	case bpre == "":
-		return -1
-	}
-	return compareFields(apre, bpre)
-}
+func Compare(a, b string) int { return version.Compare(a, b) }
 
-func compareFields(a, b string) int {
-	af, bf := strings.Split(a, "."), strings.Split(b, ".")
-	for i := 0; i < len(af) || i < len(bf); i++ {
-		var x, y string
-		if i < len(af) {
-			x = af[i]
-		}
-		if i < len(bf) {
-			y = bf[i]
-		}
-		switch {
-		case x == y:
-			continue
-		case x == "":
-			return -1
-		case y == "":
-			return 1
-		}
-		// Semantic version numbers have no size limit. Compare decimal
-		// strings directly so a field too large for an int is still a
-		// number, both against another number and against a word.
-		xnum, ynum := decimal(x), decimal(y)
-		switch {
-		case xnum && ynum:
-			// Fields equal as numbers but written with different digits
-			// (leading zeros) still leave the later fields to compare.
-			if c := compareDecimal(x, y); c != 0 {
-				return c
-			}
-			continue
-		case xnum:
-			return -1 // numbers sort before words
-		case ynum:
-			return 1
-		}
-		// Identifiers with letters or hyphens compare in ASCII order.
-		return strings.Compare(x, y)
+// archiveFileMode returns the permissions of a regular file in an archive or
+// delta: 0755 for the named executables, 0644 for other files built on
+// Windows (whose FileInfo carries 0666, which extracted files would keep),
+// and mode as on disk otherwise.
+func archiveFileMode(rel string, mode fs.FileMode, executables []string) fs.FileMode {
+	if len(executables) == 0 {
+		return mode
 	}
-	return 0
-}
-
-// decimal reports whether s is a non-empty string of decimal digits.
-func decimal(s string) bool {
-	if s == "" {
-		return false
+	if slices.Contains(executables, rel) {
+		return 0o755
 	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
+	if runtime.GOOS == "windows" {
+		return 0o644
 	}
-	return true
-}
-
-// compareDecimal compares two strings of decimal digits numerically.
-func compareDecimal(a, b string) int {
-	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
-	if a == "" {
-		a = "0"
-	}
-	if b == "" {
-		b = "0"
-	}
-	if len(a) != len(b) {
-		if len(a) < len(b) {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a, b)
+	return mode
 }
 
 // WriteArchive writes the entries of dir (files, directories and symbolic
-// links, with their permissions) as a gzip compressed tar archive.
-func WriteArchive(w io.Writer, dir string, entries []string) error {
+// links, with their permissions) as a gzip compressed tar archive. The
+// names in executables are regular files that get mode 0755 whatever their
+// mode on disk: a build on Windows leaves no executable bit on its files.
+func WriteArchive(w io.Writer, dir string, entries []string, executables ...string) error {
 	gz, err := gzip.NewWriterLevel(w, gzip.BestCompression)
 	if err != nil {
 		return err
@@ -316,6 +248,16 @@ func WriteArchive(w io.Writer, dir string, entries []string) error {
 			hdr.Name = filepath.ToSlash(rel)
 			if d.IsDir() {
 				hdr.Name += "/"
+			}
+			if len(executables) > 0 {
+				switch {
+				case info.Mode().IsRegular():
+					if m := archiveFileMode(filepath.ToSlash(rel), info.Mode().Perm(), executables); m != info.Mode().Perm() {
+						hdr.Mode = int64(m)
+					}
+				case runtime.GOOS == "windows" && d.IsDir():
+					hdr.Mode = 0o755
+				}
 			}
 			hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 			if err := tw.WriteHeader(hdr); err != nil {
@@ -411,8 +353,7 @@ func ExtractArchive(r io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			resolved := path.Join(path.Dir(name), hdr.Linkname)
-			if path.IsAbs(hdr.Linkname) || !fs.ValidPath(resolved) {
+			if !safeLinkTarget(name, hdr.Linkname) {
 				return fmt.Errorf("update archive link %q points outside the app", hdr.Name)
 			}
 			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -425,4 +366,16 @@ func ExtractArchive(r io.Reader, dir string) error {
 			return fmt.Errorf("unsupported entry in update archive: %q", hdr.Name)
 		}
 	}
+}
+
+// safeLinkTarget reports whether a symlink at entryPath pointing to target
+// stays within the app directory on both Unix and Windows.
+func safeLinkTarget(entryPath, target string) bool {
+	if target == "" || strings.Contains(target, "\\") || path.IsAbs(target) {
+		return false
+	}
+	if len(target) >= 2 && target[1] == ':' && (target[0] >= 'a' && target[0] <= 'z' || target[0] >= 'A' && target[0] <= 'Z') {
+		return false
+	}
+	return fs.ValidPath(path.Join(path.Dir(entryPath), target))
 }

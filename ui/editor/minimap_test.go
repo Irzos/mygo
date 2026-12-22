@@ -120,6 +120,32 @@ func TestMinimapDragScrollsEditorContinuously(t *testing.T) {
 	}
 }
 
+// A finger dragging down the minimap scrolls the editor, not a sheet or
+// row around it that drags the same way.
+func TestMinimapFingerInDraggable(t *testing.T) {
+	state := &State{Buffer: NewBuffer(strings.Repeat("value\n", 200))}
+	off := ui.NewSignal(ui.Point{})
+	tt := newTester(func() {
+		ui.Box().Style(fillStyle).Draggable(off, ui.DraggableOptions{Axis: style.Vertical}).Children(func() {
+			ui.Row().Style(fillStyle).Children(func() {
+				View(state).Style(style.Grow(1), style.Height(style.Fill))
+				Minimap(state).Style(style.Width(86), style.Height(style.Fill))
+			})
+		})
+	}, 400, 500)
+	tt.Frame()
+	p := center(t, state, 0)
+	tt.FingerDown(p)
+	for d := float32(3); d <= 60; d += 3 {
+		tt.FingerMove(ui.Point{X: p.X, Y: p.Y + d})
+	}
+	tt.FingerUp(ui.Point{X: p.X, Y: p.Y + 60})
+	tt.Frame()
+	if state.ScrollY() == 0 || off.Peek() != (ui.Point{}) {
+		t.Errorf("editor scrolled to %v, row moved %v, want a scroll and the row still", state.ScrollY(), off.Peek())
+	}
+}
+
 func TestMinimapCancelEndsDrag(t *testing.T) {
 	state := &State{Buffer: NewBuffer(strings.Repeat("value\n", 200))}
 	tt := besideMinimap(state)

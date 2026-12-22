@@ -1118,5 +1118,14 @@
   "guideDragHint": "Drag",
   "@guideDragHint": {
     "description": "The small hint label on the app card of the permissionflow Guide panel, next to the hand icon, telling the user to drag the app."
+  },
+  "undoStep": "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {Duplicate} indent {Indent} comment {Comment} joinLines {Join Lines} transpose {Transpose} sortLines {Sort Lines} changeCase {Change Case} trimWhitespace {Trim Whitespace} replace {Replace} replaceAll {Replace All} revert {Revert} completion {Completion} snippet {Snippet} format {Format} link {Link} other {}}",
+  "@undoStep": {
+    "description": "What a step of undo in a code editor did, as an Edit menu shows it after \"Undo\" or \"Redo\" (\"Undo Typing\"), like NSUndoManager's action names: typing, pasting, moving lines, replacing found text, accepting a completion, formatting rich text, setting a link, and so on.",
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
   }
 }

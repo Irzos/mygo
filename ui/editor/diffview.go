@@ -16,10 +16,11 @@ import (
 // the defaults, those of Pierre's diffs.
 type DiffState struct {
 	// Old and New are the texts compared; empty buffers are made when
-	// nil. New is the one edited when Editable, and can be the buffer of
-	// an editor's too: an edit in either shows in both. An empty text has
-	// no lines, as of a file added or deleted: its side shows and numbers
-	// none, unless Editable, where typing starts on the line it shows.
+	// nil. New is the one edited when Editable, Old when
+	// EditableOriginal, and either can be the buffer of an editor's too:
+	// an edit in either shows in both. An empty text has no lines, as of
+	// a file added or deleted: its side shows and numbers none, unless
+	// editable, where typing starts on the line it shows.
 	Old, New *Buffer
 	// Layout shows the texts side by side, or one over the other.
 	Layout DiffLayout
@@ -46,6 +47,12 @@ type DiffState struct {
 	// compares lines with their line feeds, and marks a last line without
 	// one "No newline at end of file".
 	Editable bool
+	// EditableOriginal lets the old text be edited too, where a split
+	// view shows it, as a tool comparing two texts the user types in both
+	// of: as Monaco's diff editor's originalEditable. A unified view
+	// shows the old lines only as deleted ones, which stay read-only. Like
+	// Editable, it shows the empty line after each text's final newline.
+	EditableOriginal bool
 	// IgnoreWhitespace ignores ASCII whitespace within lines when finding
 	// changes. It affects the viewer, Hunks and Stats.
 	// Use it as a review option: whitespace can change what code means.
@@ -207,6 +214,17 @@ type DiffState struct {
 	oldActive  bool
 	prepared   diffPrepared
 	wrapBounds [2]diffWrapBounds
+	// Reusable scratch slices for prepare(), cloned in setSide only on change.
+	prepHide   [2][]lineSpan
+	prepSep    [2][]block
+	prepBlks   [2][]block
+	prepLate   [2][]block
+	prepMerged [2][]block
+	// placingSizes carries both split sides' target dimensions while
+	// diffPlacer.Place places them so placing() never lays out a side
+	// against the other side's stale width from the previous frame.
+	placingSizes [2][2]float32
+	placingBoth  bool
 	// blocksV counts the blocks prepare made, and built is the geometry
 	// the separators and buttons were built for, which a frame changing
 	// it builds again (diffGeom).
@@ -370,7 +388,7 @@ func (d *DiffState) ensure() {
 		d.partial = nil
 		d.prepared = diffPrepared{}
 	}
-	d.model.set(d.Old, d.New, !d.Editable, d.IgnoreWhitespace && d.partial == nil)
+	d.model.set(d.Old, d.New, !d.editable(), d.IgnoreWhitespace && d.partial == nil)
 	d.model.update()
 	// The lines revealed move with edits of the old text, as Keep makes,
 	// and go with it.
@@ -825,12 +843,21 @@ func (d *DiffState) editorOf(side DiffSide) *editor {
 	return ed
 }
 
+// oldEditable reports whether the old text is edited where it shows:
+// EditableOriginal, in a split view.
+func (d *DiffState) oldEditable() bool { return d.EditableOriginal && d.Layout == DiffSplit }
+
+// editable reports whether either text is edited where it shows, which
+// compares lines without their line feeds and shows the empty line after
+// a final newline, where typing adds a line.
+func (d *DiffState) editable() bool { return d.Editable || d.oldEditable() }
+
 // sideOptions are the options of the editor of the old side, or the new.
 func (d *DiffState) sideOptions(old bool) options {
 	// Both gutters as wide, so that both sides wrap alike.
 	digits := max(3, len(strconv.Itoa(max(d.Old.LineCount(), d.New.LineCount()))))
 	o := options{
-		readOnly: old || !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
+		readOnly: old && !d.oldEditable() || !old && !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
 		wrap: d.Wrap, lineNumbers: LineNumbersOn, whitespace: WhitespaceNone, autoClose: true, bracketColors: d.BracketColors,
 		theme: d.Theme, bindings: d.Bindings, multiCursorModifier: d.MultiCursorModifier, fitContent: d.FitContent, minDigits: digits,
 		scrollPastEnd:  d.ScrollPastEnd && !d.FitContent,

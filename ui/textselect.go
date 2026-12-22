@@ -529,12 +529,7 @@ func (s *edgeScroll) drag(e *engine, from nodeID, at Point, on func() bool, foll
 		if sy {
 			dy = dragScrollSpeed(p.Y-b.Y, b.H)
 		}
-		x := e.x(id)
-		ox, oy := x.scrollX, x.scrollY
-		if dx != 0 || dy != 0 {
-			e.scrollBy(id, dx, dy)
-		}
-		if x.scrollX == ox && x.scrollY == oy {
+		if dx == 0 && dy == 0 || !e.edgeStep(id, dx, dy) {
 			return
 		}
 		follow(s.at)

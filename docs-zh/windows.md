@@ -184,7 +184,7 @@ inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
 其他属性：
 
 - `SetTitle`、`SetResizable`、`SetMovable`、`SetMinimizable`、`SetMaximizable`、`SetClosable`、`SetMinimumSize`、`SetMaximumSize`、`SetAspectRatio`、`SetAlwaysOnTop`、`SetOpacity`、`SetHasShadow`、`SetBackgroundColor` 和 `SetVibrancy` 更改选项所设置的内容。在 Windows 上，`SetVibrancy` 更改用材质创建的窗口的材质，在其他窗口中则不显示任何材质。在 Linux 上，窗口保留创建时的阴影（`DisableShadow`）。
-- `SetIcon(png)` 给窗口自己的图标，显示在标题栏和任务栏按钮中（Linux、Windows）。
+- `SetIcon(png)` 为窗口设置标题栏和任务栏按钮的图标（Linux、Windows）。在 Wayland 下需要 GTK 4.20 或更高版本，并且合成器要支持 `xdg-toplevel-icon-v1`。其他 Wayland 环境使用桌面条目中的图标。
 - `SetSkipTaskbar` 让窗口不出现在任务栏中（Linux、Windows）。
 - `SetAutoHideMenuBar` 隐藏菜单栏，直到按 Alt 或 F10，或永久重新显示它（Linux、Windows）。
 - `SetVisibleOnAllWorkspaces` 在每个 Space 或虚拟桌面上显示它（macOS、Linux）；在 macOS 上还会像浮层一样显示在全屏的其他应用之上，即使设置了 `DisableFullScreen`，只要应用是辅助应用（`ActivationPolicyAccessory`、`App.Dock.Hide`）：macOS 在那里不显示常规应用的窗口，只显示[面板](#面板)。
@@ -222,6 +222,26 @@ inner := max(win.CornerRadius()-8, 0) // a card 8 DIPs in from the edges
 - 原生 UI 读取 `c.WindowActive()`，其内置控件把强调色淡化为灰色（见[原生 UI](ui/windows.md#活动隐藏和区域)）。
 
 窗口所属的可聚焦浮出窗口获得键盘焦点时，父窗口仍保持活动状态，在 Windows 上其标题栏和 Mica 材质也保持活动外观。尚未获得过键盘焦点的窗口默认视为活动，以便即将获得焦点的窗口从第一帧起就呈现活动外观；通过 `ShowInactive` 显示的窗口除外。面板和没有父窗口的浮出窗口始终保持活动状态。
+
+## 分享
+
+`Window.Share` 为窗口显示系统的分享面板，列出能接收文本、链接或文件的应用和服务：macOS 上是邮件、信息、隔空投送和备忘录，Windows 上是附近共享、邮件和作为分享目标的应用，手机上是系统自己的分享面板：
+
+```go
+b := shareButton.Bounds()
+err := win.Share(mygo.ShareOptions{
+	Text:  "Our trip",
+	URL:   "https://example.com/trip",
+	Files: []string{photoPath},
+	// 分享按钮，macOS 的选择器和 iPad 的面板会指向它。
+	X: float64(b.X), Y: float64(b.Y), Width: float64(b.W), Height: float64(b.H),
+})
+if errors.Is(err, errors.ErrUnsupported) {
+	// Linux 没有分享面板。
+}
+```
+
+`mygo.Share` 在获得焦点的窗口上做同样的事；在桌面上没有获得焦点的窗口时，返回 `mygo.ErrNoWindow`。在 macOS 上，选择器指向窗口内容区域中的 `X`、`Y`、`Width` 和 `Height`，没有设置时指向内容的中央。Windows 自己摆放分享窗口，并在顶部显示 `Title`，默认是第一个文件的名称、URL 或文本。`Share` 在面板显示后就返回，而不是等用户选好服务或关闭面板。Linux 桌面和浏览器没有分享面板，`Share` 在那里返回满足 `errors.ErrUnsupported` 的错误。`examples/share` 用按钮分享文本、链接和文件。
 
 ## 子窗口和模态窗口
 
@@ -557,6 +577,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `ContentRules` | 阻止页面加载的内容并隐藏页面一部分的规则，见[阻止内容](#阻止内容) |
 | `BackgroundThrottling` | `ThrottlingOn`（web view 自己的）或 `ThrottlingOff`，后者让页面在其窗口隐藏、最小化或被覆盖时继续运行，见[后台页面](#后台页面) |
 | `Autoplay` | `AutoplayUserGesture`（web view 自己的策略）或 `AutoplayAllow`，后者让页面在用户点击或输入之前播放可听媒体，在隐藏的窗口中也一样，见[自动播放](#自动播放) |
+| `HighRefreshRate` | 允许 WebKit 在 ProMotion 和高刷新率外接显示器上以高于 60 FPS 的帧率渲染，而不是将更新限制在 60 FPS 附近（macOS 通过 WebKit 私有偏好实现，`mygo_appstore` 构建中不包含；Linux 通过 WebKitGTK 2.42+ 特性开关实现；WebView2 默认已跟随显示器刷新率） |
 | `Session` | 页面的 cookie、存储和缓存的存储区，与其他会话的分开，见[会话](app.md#会话)；nil 是默认会话 |
 
 `UserAgentSuffix` 可让网站识别应用，也可用于那些因 web view 默认用户代理未标明浏览器而返回旧版页面的网站：添加 `"Version/17.0 Safari/605.1.15"` 可让网站将其识别为 Safari。
@@ -952,6 +973,33 @@ win.Page().SetClientCertificateHandler(func(req mygo.ClientCertificateRequest) m
 ```
 
 能提供哪些证书取决于平台：Windows 上是 WebView2 的相互信任证书，macOS 上是钥匙串的身份。WebKitGTK 不列出任何证书，所以在 Linux 上 `Certificates` 为空，处理器只能拒绝；没有处理器时，每个平台显示自己的选择（WebView2 的对话框、WebKitGTK 的选择器；macOS 从不询问）。Linux 上的拒绝会以取消结束加载，`OnDidFinishLoad` 会报告它，`OnDidFailLoad` 不会。
+
+### 文件选择器
+
+页面的 `<input type="file">` 打开文件选择器时，`Page.OnFileChooser` 可以让应用直接用用户在宿主中已选好的本地文件路径作答、在不弹出对话框的情况下取消，或回退到系统选择器：
+
+```go
+var pending string
+win.Page().OnFileChooser(func(fc *mygo.FileChooser) {
+	if pending == "" {
+		return // show the system dialog
+	}
+	path := pending
+	pending = ""
+	if err := fc.SetFiles(path); err != nil {
+		fc.Cancel()
+	}
+})
+```
+
+监听器按注册顺序在主线程上同步运行，一旦某个监听器调用 `SetFiles`、`Cancel` 或 `Default`，就会停止派发给后续监听器。所有监听器返回后仍无人作答时，会打开系统文件对话框。`FileChooser` 一经作答或监听器全部返回即失效，之后无法复用。`SetFiles` 只检查每个路径是否为绝对路径、存在于磁盘上，并满足 `IsMultiple` 和 `AllowsDirectories` 约束，不读取文件内容；webview 会直接从磁盘流式读取文件。大文件上传应发送到真实的 HTTP 端点，不要走 `protocol` 包，后者会将自定义协议的请求体完整读入内存。
+
+平台差异：
+
+- **macOS：** WKWebView 的打开面板代理。`Cancel` 向完成处理器传入 `nil`（触发输入控件的 `cancel` 事件）；`Default` 显示标准的 `NSOpenPanel` 表单。
+- **Linux：** WebKitGTK 的 `run-file-chooser` 信号。`Default` 返回 `false`，由 WebKitGTK 显示 GTK 文件选择器。`AllowsDirectories` 始终为 `false`。
+- **Windows：** 对主文档和同进程 iframe 使用 WebView2 的 DevTools 协议（`Page.setInterceptFileChooserDialog`）；跨进程跨源 iframe 不会被拦截。`Default` 会打开 MyGo 自己的原生打开对话框，并通过 `DOM.setFileInputFiles` 写回用户选择的路径。`Cancel` 保持输入控件不变，不触发 DOM `cancel` 事件。
+- **移动端和浏览器：** `OnFileChooser` 为空操作，文件输入控件保持平台默认选择器。
 
 ### 阻止内容
 

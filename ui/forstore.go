@@ -1,16 +1,53 @@
 package ui
 
 import (
-	"reflect"
 	"slices"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/reactive"
 )
 
-// ForStoreValue is what ForStore takes: what For takes, or a store of a slice.
+// ForStoreValue is what ForStore takes: what For takes, a store of a
+// slice, or the items of one that Pick picks.
 type ForStoreValue[T any] interface {
-	[]T | func() []T | *Signal[[]T] | *Memo[[]T] | *Async[[]T] | *Store[[]T]
+	[]T | func() []T | *Signal[[]T] | *Memo[[]T] | *Async[[]T] | *Store[[]T] | *Picked[T]
+}
+
+// Picked is the items of a store of a slice that a function picks, which
+// Pick returns for ForStore.
+type Picked[T any] struct {
+	src  *Store[[]T]
+	pick func(items []T) []int
+}
+
+// Pick returns the items of src, a store of a slice, that pick picks, by
+// their indices in items and in the order it gives them: a filter, the
+// newest few, a sort. ForStore over it keeps a row per picked item, as
+// over src itself, and each row's store is the item's own in src, which
+// its Update writes: a handler of a row of a filtered list needs no
+// lookup by key in src.
+//
+//	open := ui.Pick(todos, func(l []Todo) []int {
+//		var ix []int
+//		for i, t := range l {
+//			if !t.Done {
+//				ix = append(ix, i)
+//			}
+//		}
+//		return ix
+//	})
+//	ui.ForStore(open, todoID, func(t *ui.Store[Todo]) {
+//		ui.Text(t.Select(func(t *Todo) string { return t.Title }))
+//		ui.Button("Done").OnClick(func() { t.Update(func(t *Todo) { t.Done = true }) })
+//	})
+//
+// pick runs again as src changes, and as the signals and memos it reads
+// do, as a Watch's compute, which follows them: a row's Update that
+// takes its item out of the picked ones (Done above) removes its row.
+// Indices out of range are left out, and of items of the same key the
+// first picked wins. pick only reads.
+func Pick[T any](src *Store[[]T], pick func(items []T) []int) *Picked[T] {
+	return &Picked[T]{src: src, pick: pick}
 }
 
 // ForStore is For whose rows are kept while their items change: a row is made
@@ -31,7 +68,9 @@ type ForStoreValue[T any] interface {
 // store is the store's own element: its Update writes the item in the
 // store, and the store's Updates diff the items against the rows, waking
 // only those that changed. Over a list that is not a store, the row's
-// store is read-only, and changes as the list does.
+// store is read-only, and changes as the list does. Either way, a row
+// of an item whose type has an Equal method, func (T) Equal(T) bool,
+// wakes only when Equal says the item changed.
 //
 // ForStore is apart from For so that apps showing lists of values link none
 // of it. Rows of keys not equal to themselves, as a NaN, are kept by
@@ -46,12 +85,16 @@ func ForStore[T any, K comparable, V ForStoreValue[T]](items V, key func(T) K, r
 	f.rows = map[K]*forStoreRow[T, K]{}
 	f.seen = map[K]bool{}
 	f.same = sameItem[T]()
-	f.kind = reactive.KindOf(reflect.TypeFor[T]())
+	f.kind = reactive.KindOf[T]()
 	reactive.OnCleanup(f.dispose)
 	var get func() []T
 	switch x := any(items).(type) {
 	case *Store[[]T]:
 		f.follow(x)
+		return
+	case *Picked[T]:
+		f.pick = x.pick
+		f.follow(x.src)
 		return
 	case []T:
 		f.update(x)
@@ -112,6 +155,12 @@ type forStoreList[T any, K comparable] struct {
 	view  *reactive.View
 	shape *Signal[struct{}]
 	stale bool
+	// pick, over a Pick, picks the items of src shown, and idx are the
+	// indices in src of the rows, in order, as last placed or diffed;
+	// keys tells the keys picked.
+	pick func([]T) []int
+	idx  []int
+	keys map[K]bool
 }
 
 // alive reports whether the ForStore's group is still there; once it is
@@ -149,7 +198,12 @@ func (f *forStoreList[T, K]) follow(src *Store[[]T]) {
 	f.view = reactive.AddView(src, f)
 	watchWhile(f.alive, func() []T {
 		f.shape.Get()
-		return src.Peek()
+		list := src.Peek()
+		if f.pick != nil {
+			// Tracked: pick follows the signals it reads.
+			f.idx = f.picked(list)
+		}
+		return list
 	}, func(list, _ []T) {
 		// Placed now: each row's index is set as it is kept or made.
 		f.stale = false
@@ -173,6 +227,9 @@ func (f *forStoreList[T, K]) Diff() bool {
 		return true
 	}
 	list := f.src.Peek()
+	if f.pick != nil {
+		return f.diffPicked(list)
+	}
 	if len(list) != len(f.order) {
 		f.reshape()
 		return true
@@ -187,6 +244,78 @@ func (f *forStoreList[T, K]) Diff() bool {
 	for i, r := range f.order {
 		if reactive.DiffAt(r.node, &list[i]) {
 			r.item = list[i]
+			changed = true
+		}
+	}
+	return changed
+}
+
+// picked returns the indices of the items of list pick picks: in range,
+// and the first of each key.
+func (f *forStoreList[T, K]) picked(list []T) []int {
+	idx := f.pick(list)
+	if f.keys == nil {
+		f.keys = map[K]bool{}
+	}
+	clear(f.keys)
+	out := idx[:0:0]
+	for _, j := range idx {
+		if j < 0 || j >= len(list) {
+			continue
+		}
+		k := f.key(list[j])
+		if k == k {
+			if f.keys[k] {
+				continue
+			}
+			f.keys[k] = true
+		}
+		out = append(out, j)
+	}
+	return out
+}
+
+// samePicked reports whether the items of idx in list are the rows' keys
+// in their order, which then need not be placed again.
+func (f *forStoreList[T, K]) samePicked(list []T, idx []int) bool {
+	if len(idx) != len(f.order) {
+		return false
+	}
+	for i, j := range idx {
+		if k := f.key(list[j]); k != f.order[i].key || k != k {
+			return false
+		}
+	}
+	return true
+}
+
+// repick picks the items of list again, untracked, as an Update changed
+// them: when the keys picked stayed in their order, the rows take their
+// items' indices and it reports true; otherwise the rows are placed again.
+func (f *forStoreList[T, K]) repick(list []T) bool {
+	var idx []int
+	untracked(func() { idx = f.picked(list) })
+	if !f.samePicked(list, idx) {
+		f.reshape()
+		return false
+	}
+	f.idx = idx
+	for i, r := range f.order {
+		r.index = idx[i]
+	}
+	return true
+}
+
+// diffPicked is Diff over a Pick: the rows' stores diff their items
+// where they are in src now.
+func (f *forStoreList[T, K]) diffPicked(list []T) bool {
+	if !f.repick(list) {
+		return true
+	}
+	changed := false
+	for _, r := range f.order {
+		if reactive.DiffAt(r.node, &list[r.index]) {
+			r.item = list[r.index]
 			changed = true
 		}
 	}
@@ -243,6 +372,11 @@ func (f *forStoreList[T, K]) moved(r *forStoreRow[T, K]) {
 	r.item = *p
 	if k := f.key(*p); k != r.key || k != k {
 		f.reshape()
+		return
+	}
+	if f.pick != nil && !f.stale {
+		// The item may have left the picked ones, or moved among them.
+		f.repick(f.src.Peek())
 	}
 }
 
@@ -307,9 +441,19 @@ func (f *forStoreList[T, K]) update(list []T) {
 	e, key := f.e, f.key
 	clear(f.seen)
 	// Made or kept, in order.
-	order := make([]*forStoreRow[T, K], 0, len(list))
+	n := len(list)
+	if f.pick != nil {
+		n = len(f.idx)
+	}
+	order := make([]*forStoreRow[T, K], 0, n)
 	var kept []*forStoreRow[T, K]
-	for i, item := range list {
+	for at := range n {
+		// i is where the item is in list: its index in src.
+		i := at
+		if f.pick != nil {
+			i = f.idx[at]
+		}
+		item := list[i]
 		k := key(item)
 		if k != k {
 			var r *forStoreRow[T, K]

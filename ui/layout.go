@@ -847,11 +847,14 @@ func (e *engine) relaid(id nodeID) {
 }
 
 // baselineOf returns how far below the top of id, as laid out, its first
-// baseline is, as CSS's: that of its first line of text, or of its first
-// child in the flow (in a row, of the first aligned by its baseline),
-// which a child without one takes from its bottom; false for an element
-// with neither text nor children.
+// baseline is, as CSS's: the one it declares (Element.Baseline), that of
+// its first line of text, or of its first child in the flow (in a row, of
+// the first aligned by its baseline), which a child without one takes
+// from its bottom; false for an element with none of those.
 func (e *engine) baselineOf(id nodeID) (float32, bool) {
+	if x := e.ext[id]; x != nil && x.hasBaseline {
+		return x.ownBaseline, true
+	}
 	n := e.n(id)
 	s := e.style(id)
 	if n.kind == kindText {

@@ -485,6 +485,9 @@ func (e *engine) event(ev platform.SurfaceEvent) bool {
 		e.pointerTime, e.tiltX, e.tiltY, e.twist = ev.Time, ev.TiltX, ev.TiltY, ev.Twist
 		e.lastTouch = ev.Touch
 	}
+	if ev.Touch && e.touch == nil && touchOnDemand != nil {
+		touchOnDemand(e)
+	}
 	if ev.Touch && e.touch != nil && ev.Kind >= platform.PointerMove && ev.Kind <= platform.PointerLeave && e.touch.pointer(&ev) {
 		// What a finger does beyond a press (touch.go): it pans, flings
 		// and long-presses.
@@ -807,6 +810,9 @@ func (e *engine) track(p Point) {
 	// The innermost that follows it, as an editor whose rows the pointer
 	// is over.
 	var t pointerTracker
+	// An element inside it that sets a cursor of its own, as an editor's
+	// find bar does, shows that one: the tracker still hears the move.
+	own := false
 	id := e.hovered
 	for ; id != 0 && t == nil; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil {
@@ -818,6 +824,7 @@ func (e *engine) track(p Point) {
 		if t != nil {
 			break
 		}
+		own = own || e.ownCursor(id) != 0
 	}
 	if t == nil {
 		return
@@ -826,7 +833,7 @@ func (e *engine) track(p Point) {
 	p = e.unpose(id, p)
 	var c style.CursorShape
 	e.handle(func() { c = t.pointerOver(p.X-r.X, p.Y-r.Y) })
-	if c == 0 {
+	if c == 0 || own {
 		e.updateCursor()
 	} else if c != e.cursor {
 		e.cursor = c
@@ -921,16 +928,9 @@ func (e *engine) updateCursor() {
 		if e.barOver != 0 {
 			return true
 		}
-		if cur := e.style(a).Cursor; cur != 0 {
+		if cur := e.ownCursor(a); cur != 0 {
 			c = cur
 			return true
-		}
-		if x := e.ext[a]; x != nil && x.props != nil {
-			// What it tells, as being busy (access_props.go).
-			if cur := x.props.cursor(); cur != 0 {
-				c = cur
-				return true
-			}
 		}
 		return false
 	})
@@ -938,6 +938,18 @@ func (e *engine) updateCursor() {
 		e.cursor = c
 		e.host.setCursor(c)
 	}
+}
+
+// ownCursor is the cursor node a sets, 0 for its parent's.
+func (e *engine) ownCursor(a nodeID) style.CursorShape {
+	if cur := e.style(a).Cursor; cur != 0 {
+		return cur
+	}
+	if x := e.ext[a]; x != nil && x.props != nil {
+		// What it tells, as being busy (access_props.go).
+		return x.props.cursor()
+	}
+	return 0
 }
 
 // noCount is what a press of no element pressed, as a scroll bar's, for
@@ -954,6 +966,7 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	last := e.countAt
 	e.countAt = noCount
 	e.menuRelease = nil
+	e.liftFocus.on = false
 	if e.tips != nil {
 		e.tips.pressed()
 	}
@@ -1027,7 +1040,16 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 	// The primary button's alone: the others, as one opening no context
 	// menu or a middle click, leave it.
 	if i := e.layerIndex(deep); button == 0 && !keep && (i < 0 || e.layers[i].flags&layerKeepFocus == 0) {
-		e.setFocus(focus, false)
+		if e.byFinger && e.focused != 0 && focus != e.focused && e.n(e.focused).flags&flagTextInput != 0 &&
+			(focus == 0 || e.n(focus).flags&flagTextInput == 0) {
+			// A finger takes the focus from a text input as it lifts in a
+			// tap (pointerUp), and leaves it there as it pans or the
+			// system takes it: the keyboard hiding would move what the
+			// finger is on from under it, and the tap click nothing.
+			e.liftFocus.on, e.liftFocus.id, e.liftFocus.from = true, focus, e.focused
+		} else {
+			e.setFocus(focus, false)
+		}
 	}
 	if target == 0 {
 		return
@@ -1036,6 +1058,11 @@ func (e *engine) pointerDown(p Point, button, clicks int, mods Modifiers) {
 		return
 	}
 	e.pressed, e.pressButton, e.pressMods = target, button, mods
+	e.pressAt = p
+	e.pressBy = e.ptr
+	if e.byFinger {
+		e.pressBy = PointerTouch
+	}
 	e.pressTaken = false
 	if e.pressChain != nil {
 		e.pressBuf = e.pressChain[:0]
@@ -1088,6 +1115,17 @@ func (e *engine) endPress() {
 // pointerUp releases a press, clicking what it pressed if the pointer is
 // still on it.
 func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
+	if lf := e.liftFocus; lf.on {
+		e.liftFocus.on = false
+		if !canceled {
+			// After the click, unless it moved the focus itself.
+			defer func() {
+				if e.focused == lf.from && (lf.id == 0 || e.n(lf.id).flags&flagRemoved == 0) {
+					e.setFocus(lf.id, false)
+				}
+			}()
+		}
+	}
 	if p != e.pointer && (e.pressed != 0 || e.gesture != nil || e.barDrag.id != 0) {
 		// A release away from where the pointer last moved, as one the
 		// system sent no moves before, moves the press there first: a
@@ -1121,6 +1159,7 @@ func (e *engine) pointerUp(p Point, button int, canceled bool, mods Modifiers) {
 		return
 	}
 	e.pressed = 0
+	e.pressBy = PointerMouse
 	e.setState(id, statePressed, false)
 	if e.n(id).flags&flagRemoved != 0 {
 		return
@@ -1663,6 +1702,11 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 					e.wheelScroll(id, gx, gy)
 					return true, gx != 0
 				}
+				if tx, ty := e.wheelTurning(id, dx, dy); tx != 0 || ty != 0 {
+					e.tipsScrolled(id)
+					e.wheelScroll(id, tx, ty)
+					return true, tx != 0
+				}
 			} else {
 				off, _, _ := x.virt.bar()
 				took := false
@@ -1685,8 +1729,12 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		}
 		x := e.x(id)
 		n := e.n(id)
-		can := sy && (dy > 0 && x.scrollY < x.contentH-n.h || dy < 0 && x.scrollY > 0) ||
-			sx && (dx > 0 && x.scrollX < x.contentW-n.w || dx < 0 && x.scrollX > 0)
+		var tx, ty float32
+		if !precise && !e.reduceMotion {
+			tx, ty = e.wheelTurning(id, dx, dy)
+		}
+		can := sy && (dy > 0 && x.scrollY < x.contentH-n.h || dy < 0 && x.scrollY > 0 || ty != 0) ||
+			sx && (dx > 0 && x.scrollX < x.contentW-n.w || dx < 0 && x.scrollX > 0 || tx != 0)
 		if can {
 			e.tipsScrolled(id)
 			if !sx {
@@ -1801,10 +1849,9 @@ func (e *engine) hitAny(id nodeID, p Point, ox, oy float32, inert bool) nodeID {
 // scrollBy scrolls a scroll container by (dx, dy), within its content.
 func (e *engine) scrollBy(id nodeID, dx, dy float32) {
 	x := e.x(id)
-	if e.n(id).flags&flagMoving != 0 && x.motion != nil && x.motion.tracks[propScroll] != nil && !e.inFrame {
-		// The wheel, a finger or the keyboard takes over from a scroll
-		// on its way.
-		x.motion.tracks[propScroll] = nil
+	if !e.inFrame {
+		// The wheel, a finger or the keyboard takes over.
+		e.stopScroll(id)
 	}
 	n := e.n(id)
 	sx := max(min(x.scrollX+dx, x.contentW-n.w), 0)

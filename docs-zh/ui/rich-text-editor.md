@@ -95,6 +95,7 @@ ui.Button("B").OnClick(doc.ToggleBold).Style(s.Dynamic(func() s.Attr {
 | `InsertText`、`Insert`、`InsertAttachment` | 替换选择 |
 | `Edit(fn)` | 把多个操作作为一个撤销步骤执行 |
 | `Undo`、`Redo`、`BreakUndoCoalescing` | 在撤销历史中移动 |
+| `UndoName`、`RedoName` | 撤销或重做将要处理的那一步做了什么，例如“键入”或“格式”，供“编辑”菜单显示“撤销键入”；`Edit.Name` 为应用自己的步骤命名 |
 | `SetText` | 替换文稿并清除历史 |
 | `IdentifyParagraphs(newID)` | 为没有 ID 的段落分配 ID |
 

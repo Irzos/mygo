@@ -951,7 +951,7 @@ func (dm *drawnMenu) build() {
 	panel.Role(RoleMenu).Focusable()
 	if name := dm.name; name != "" {
 		// A submenu is named by its item.
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" {
 				n.Label = name
 			}
@@ -959,7 +959,7 @@ func (dm *drawnMenu) build() {
 	} else if t := dm.trigger; t != 0 {
 		// A menu button's menu is named by the button.
 		e, gen := dm.c.e, dm.c.e.n(t).gen
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" && e.n(t).gen == gen {
 				n.Label = e.accessName(t)
 			}
@@ -1172,7 +1172,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		// one that cannot be chosen too, to say why.
 		row.Tooltip(it.tooltip)
 		if desc != it.tooltip {
-			row.Access(func(n *platform.AccessNode) { n.Description = desc })
+			row.access(func(n *platform.AccessNode) { n.Description = desc })
 		}
 	} else {
 		x.desc = desc

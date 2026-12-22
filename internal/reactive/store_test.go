@@ -1,7 +1,6 @@
 package reactive
 
 import (
-	"reflect"
 	"slices"
 	"testing"
 )
@@ -215,7 +214,7 @@ func TestReconcileInStore(t *testing.T) {
 
 // An item's store changes with SetItem, and is not written by Update.
 func TestStoreItem(t *testing.T) {
-	it := NewItem(storeTodo{ID: 1}, KindOf(reflect.TypeFor[storeTodo]()), func(a, b storeTodo) bool { return a == b })
+	it := NewItem(storeTodo{ID: 1}, KindOf[storeTodo](), func(a, b storeTodo) bool { return a == b })
 	var runs int
 	root(t, func() {
 		follow(&runs, it.Select(func(t *storeTodo) bool { return t.Done }).Get)

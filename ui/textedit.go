@@ -379,6 +379,15 @@ func (ed *textEdit) whole() string {
 	return ed.doc.String()
 }
 
+// shown is the text as the input shows it: a password's as its bullets.
+func (ed *textEdit) shown() string {
+	s := ed.whole()
+	if ed.password {
+		return strings.Repeat("•", utf8.RuneCountInString(s))
+	}
+	return s
+}
+
 // replace puts s in place of the runes from a to b.
 func (ed *textEdit) replace(a, b int, s string) {
 	ed.replaceBytes(ed.byteOf(a), ed.byteOf(b), s)

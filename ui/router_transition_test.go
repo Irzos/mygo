@@ -457,22 +457,22 @@ func TestRouterAnnouncesTitle(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("the first page is announced: %q", a)
 	}
 	tt.Key(0, KeyTab) // to the button
 	tt.Key(0, KeyEnter)
-	if a := tt.Access().Announcements; !slices.Equal(a, []string{"Settings"}) {
+	if a := tt.accessTree().Announcements; !slices.Equal(a, []string{"Settings"}) {
 		t.Errorf("announced %q", a)
 	}
 	tt.Frame()
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("announced again: %q", a)
 	}
 	r.Back()
 	tt.Advance(time.Second)
 	tt.Click("Profile")
-	if a := tt.Access().Announcements; len(a) != 0 {
+	if a := tt.accessTree().Announcements; len(a) != 0 {
 		t.Errorf("the focus went into the page, which was announced: %q", a)
 	}
 }
@@ -826,5 +826,23 @@ func TestRouterReplaceForward(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("Settings") || shownX(tt, "All notes") != 0 {
 		t.Errorf("ReplaceForward under PageAuto should fade in place: %q at %v", tt.Texts(), shownX(tt, "All notes"))
+	}
+}
+
+func TestRouterResetSlide(t *testing.T) {
+	r := NewRouter("/notes")
+	r.Transition = PageSlide
+	tt := transitionTester(r)
+	defer tt.Close()
+	r.Push("/notes/1")
+	tt.Advance(time.Second)
+	r.Reset("/settings")
+	tt.Frame()
+	if !tt.HasText("Note 1") || shownX(tt, "Settings") <= 0 {
+		t.Fatalf("reset should slide Settings in over Note 1: %q", tt.Texts())
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Note 1") || shownX(tt, "Settings") != 0 || r.CanGoBack() {
+		t.Fatalf("after reset: %q, back %v", tt.Texts(), r.CanGoBack())
 	}
 }

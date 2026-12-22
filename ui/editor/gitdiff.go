@@ -43,7 +43,8 @@ func (ed *editor) diffModel() (*diffModel, bool) {
 }
 
 // status returns how the gutter marks line against the DiffBase:
-// 1 added, 2 modified, 3 deleted above it, 0 nothing.
+// 1 added, 2 modified, 3 deleted above it, 4 deleted below it (after
+// the last line), 5 deleted both above and below it, 0 nothing.
 func (g *gitDiff) status(line int) int {
 	i := g.d.hunkAtNew(line)
 	if i < 0 {
@@ -51,7 +52,12 @@ func (g *gitDiff) status(line int) int {
 	}
 	h := g.d.hunks[i]
 	switch {
+	case h.B0 == h.B1 && h.B0 > line:
+		return 4
 	case h.B0 == h.B1:
+		if g.d.pastEnd() >= 0 && line == g.d.newText.LineCount()-1 {
+			return 5
+		}
 		return 3
 	case h.A0 == h.A1:
 		return 1
@@ -104,6 +110,7 @@ func (ed *editor) gotoHunk(dir int) bool {
 
 // revertHunks puts back the old lines of the hunks the selections touch.
 func (ed *editor) revertHunks() bool {
+	defer ed.naming("revert")()
 	d, old := ed.diffModel()
 	if d == nil || old || ed.o.readOnly {
 		return false

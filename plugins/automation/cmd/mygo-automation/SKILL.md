@@ -31,9 +31,8 @@ mygo-automation close
 
 ## The app
 
-The app must link the plugin and be started with `MYGO_AUTOMATION`, the
-path of the socket it listens on. A file of the app's, kept out of its
-release by a build tag:
+The app must import the plugin. Keep the import in a file with a build
+tag so only test builds include it.
 
 ```go
 //go:build e2e
@@ -44,21 +43,29 @@ import _ "github.com/egoist/mygo/plugins/automation"
 ```
 
 ```sh
-go build -tags e2e -o /tmp/app . && MYGO_AUTOMATION=/tmp/app.sock /tmp/app &
+go build -tags e2e -o /tmp/app .
+/tmp/app &
+mygo-automation list
+mygo-automation open --pid 1234 # use the PID from list
 ```
 
-Any way of starting it works if the variable reaches it; `mygo dev`
-passes its environment to the app. Builds without the inspector
-(`-tags mygo_noinspector`, release builds of `mygo build` without
-`-debug`) leave the plugin out: they say so on standard error and never
-listen. The socket is the user's alone. Pick a path in a directory only
-the user can write to; nothing else is needed to connect, and there is
-no discovery: the path is the one you gave `MYGO_AUTOMATION`.
+A desktop app started by hand works too. It listens on a private socket
+once ready. Builds without the inspector (`-tags mygo_noinspector`,
+release builds of `mygo build` without `-debug`) never listen.
+
+For an isolated test, start the app with `MYGO_AUTOMATION=/tmp/app.sock`
+and use `open --socket /tmp/app.sock`. Use a directory only you can write
+to. Explicit sockets stay out of discovery. Phones need an explicit
+address too.
 
 ## Sessions
 
-- `open [--socket <path>]` attaches a session to the app and lists its
-  windows. Without `--socket` it takes `$MYGO_AUTOMATION`. An app that
+- `list [--json]` shows running desktop instances by PID, app name,
+  working directory, executable and start time. Check the directory when
+  several worktrees run the same app.
+- `open --pid <pid>` attaches a session to a listed instance and lists its
+  windows. `open --socket <path>` connects directly. With neither option,
+  `open` takes `$MYGO_AUTOMATION`. An app that
   listens on a port (`MYGO_AUTOMATION=tcp::9000`, a phone on a cable)
   takes `--socket tcp:<host>:<port>`, as `tcp:[fd00::1]:9000`, or
   `tcp:localhost:9000` through `adb forward`. Opening again
@@ -269,8 +276,8 @@ wrong. Errors from the app start with its code:
 
 | Error | Means | Do |
 | --- | --- | --- |
-| `no session "<name>"` | no `open` for this session | `open --socket <path>` |
-| `cannot reach the app at <path>` | nothing listens: the app quit, never set `MYGO_AUTOMATION`, or lacks the plugin | start the app, then `open` |
+| `no session "<name>"` | no `open` for this session | `open --pid <pid>` or `open --socket <path>` |
+| `cannot reach the app at <path>` | the app quit, the path is wrong, or the plugin is missing | run `list` and `open --pid <pid>` or check the explicit path |
 | `stale ref @eN` | the ref's element or window is gone | `snapshot`, use a ref it gives |
 | `no_window` | no window has that ID, or the app has none | `windows` |
 | `no_element` | the window shows no such element or key | `snapshot` |

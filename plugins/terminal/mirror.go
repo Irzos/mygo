@@ -121,9 +121,13 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 	cols, rows := term.Size()
 	alt := term.AltScreen()
 	scrollback := term.ScrollbackRows()
+	// The frame reads the screen, and the scrollback, through the
+	// viewport: it leaves it where the user scrolled the view to.
 	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
 		term.ScrollToBottom()
 	}
+	t.shareDirty()
 	// A render state of its own, each time, copies the terminal whole: one
 	// kept would copy the rows the terminal marked changed, and the marks
 	// go to whatever render state reads them first, another Mirror's.
@@ -298,37 +302,37 @@ func (m *Mirror) lines(from, to int) []line { return readLines(m.t.term, from, t
 
 // readLines reads rows from up to to, counted from the top of the
 // scrollback, a screen's worth at a time, through the viewport, which it
-// leaves at the bottom; each with a render state of its own (see frame).
+// leaves at the bottom. One private render state suffices for the walk:
+// each move of the viewport makes it copy all the rows.
 func readLines(term *vt.Terminal, from, to int) []line {
-	out := make([]line, 0, max(0, to-from))
+	out := make([]line, max(0, to-from)) // rows left unread draw empty
 	if to <= from {
 		return out
 	}
+	defer term.ScrollToBottom()
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return out
+	}
+	defer rs.Free()
 	_, rows := term.Size()
 	for y := from; y < to; {
 		term.ScrollToRow(y)
-		rs, err := vt.NewRenderState()
-		if err != nil {
+		if err := rs.Update(term); err != nil {
 			break
 		}
-		rs.Update(term)
 		off := int(term.Scrollbar().Offset)
 		rs.Rows()
 		for i := 0; rs.NextRow(); i++ {
-			if r := off + i; r == from+len(out) && r < to {
-				out = append(out, readLine(term, rs, i))
+			if r := off + i; r >= y && r < to {
+				out[r-from] = readLine(term, rs, i)
 			}
 		}
-		rs.Free()
 		next := off + rows
 		if next <= y {
 			break
 		}
 		y = next
-	}
-	term.ScrollToBottom()
-	for len(out) < to-from {
-		out = append(out, line{}) // not to be read: drawn empty
 	}
 	return out
 }
@@ -856,7 +860,8 @@ var shapeNames = []string{"default", "context-menu", "help", "pointer", "progres
 // cursor and the modes. Fed to a terminal of the same width, it leaves the
 // cursor below what it shows, for the next program to start under it, not
 // over it. A full-screen program's screen has no history: History returns
-// nothing while the alternate screen shows.
+// nothing while the alternate screen shows. Reading history leaves the
+// viewport where it was.
 func (t *Terminal) History() []byte {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -866,6 +871,10 @@ func (t *Terminal) History() []byte {
 	}
 	cols, rows := term.Size()
 	sb := term.ScrollbackRows()
+	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
+	}
+	t.shareDirty()
 	lines := readLines(term, 0, sb+rows)
 	_, y := term.Cursor()
 	end := min(sb+y, len(lines)-1) // the last line, down to the cursor's
@@ -873,6 +882,11 @@ func (t *Terminal) History() []byte {
 		end--
 	}
 	var out bytes.Buffer
+	n := 0
+	for _, l := range lines[:end+1] {
+		n += len(l.vt) + len("\x1b[0m\r\n")
+	}
+	out.Grow(n)
 	for i, l := range lines[:end+1] {
 		out.Write(l.vt)
 		out.WriteString("\x1b[0m")

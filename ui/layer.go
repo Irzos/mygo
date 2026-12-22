@@ -50,8 +50,8 @@ type layer struct {
 	side   Side
 	placed *Signal[Placement]
 	gone   bool
-	// mirrored is the Enter's mirroring (Transition.Flip) done: across
-	// and down, as flipped says.
+	// mirrored is the Enter's mirroring (Transition.Flip) done since
+	// the layer last opened (pushLayer): across and down, as flipped says.
 	mirrored [2]bool
 	// waits says its anchor went before it was ever laid out: it asks
 	// for no frame, and lays out as the view does once its anchor shows.
@@ -174,7 +174,7 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	if l.open || e.closed {
 		return
 	}
-	l.open, l.gone = true, false
+	l.open, l.gone, l.mirrored = true, false, [2]bool{}
 	l.root = e.alloc(kindBox)
 	l.ret, l.retGen = e.focused, e.n(e.focused).gen
 	if l.anchor != 0 {
@@ -790,10 +790,13 @@ func (e *engine) focusOrder() []nodeID {
 	return order
 }
 
-// shortcutHeld reports whether the shortcut made in the element at waits:
-// a modal layer holds it, as it is below the layer, or a Router, as it is
-// in a page the Router keeps out of sight or one going away (pageHolds).
+// shortcutHeld reports whether a window shortcut must wait because its
+// element is in an inert subtree, below a modal layer or on a hidden or
+// outgoing page of a Router (pageHolds).
 func (e *engine) shortcutHeld(at nodeID) bool {
+	if e.inertTree(at) {
+		return true
+	}
 	if m := e.topModal(); m >= 0 && e.layerIndex(at) < m {
 		return true
 	}

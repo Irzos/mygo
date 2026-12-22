@@ -47,11 +47,12 @@ type Options struct {
 	// them, the Markdown copied as hard breaks. The source is untouched.
 	PreserveLineBreaks bool
 
-	// OnLink, when set, handles a click on a link, given its destination.
-	// Without it, links to http, https and mailto addresses open in the
-	// browser, a link to #a-heading scrolls to that heading (or to the
-	// block AnchorBlock finds), and others do nothing.
-	OnLink func(url string)
+	// OnLink receives the destination of a clicked link. Return true to
+	// handle the click or suppress it. If OnLink is nil or returns false,
+	// the view scrolls to #a-heading (or the block AnchorBlock finds),
+	// opens http, https and mailto addresses in the browser, and ignores
+	// other links. Footnote references always scroll without calling OnLink.
+	OnLink func(url string) bool
 	// LinkMenu, when set, makes the context menu of a link, given its
 	// destination, as a chat's Copy Path and Reveal in Finder for a link
 	// to a file: m.EditItems adds the text's Copy and Select All to it.
@@ -302,6 +303,10 @@ type viewState struct {
 	stopTick func()
 	// pass counts the syncs, which mark the rows they keep.
 	pass int
+	// tableAppend is true only while syncing a single appended suffix.
+	tableAppend bool
+	// Bytes before tableStable are fully opaque in both passes.
+	tableStable int
 	// elems notes, for copying, the block each text of the view shows,
 	// by its element's ID.
 	elems map[uint64]elemNote
@@ -375,6 +380,8 @@ func build(c *ui.Context, src func() string, streaming func() bool, o *Options) 
 	st.doc, st.ext = parser.New(ext), ext
 	st.root = newRow(blockKey{kind: parser.Root})
 	st.footnotes = newRow(blockKey{kind: parser.Root})
+	kidsSignal(st.root)
+	kidsSignal(st.footnotes)
 	th := &st.th
 	sv := style.Of(style.FontSize(th.FontSize), style.LineHeight(th.LineHeight), style.TextColor(th.Text), style.Font(th.Font))
 	root := ui.Column().BaseStyle(sv)
@@ -462,6 +469,10 @@ type viewInput struct {
 // reveal shows by now.
 func (st *viewState) update(text string, streaming bool) {
 	now := st.c.Now()
+	st.tableStable = len(st.doc.Source())
+	if st.fade != nil && len(st.reveal.marks) != 0 {
+		st.tableStable = st.reveal.marks[0].at
+	}
 	if st.reveal.last.IsZero() {
 		// Text comes in from the next tick on, a unit per frame, not as
 		// it arrives and at the frame after.
@@ -493,7 +504,11 @@ func (st *viewState) update(text string, streaming bool) {
 	} else {
 		st.doc.Append(text[len(old):shown])
 	}
+	st.tableAppend = extended && shown > len(old) && wasStreaming == st.doc.Streaming()
 	st.fade = st.reveal.fadeAt(now, st.c.Preferences().ReduceMotion, st.o.Reveal)
+	if st.fade != nil {
+		st.tableStable = min(st.tableStable, st.reveal.marks[0].at)
+	}
 	st.numberNotes()
 	st.pass++
 	st.texts = st.texts[:0]
@@ -546,10 +561,15 @@ type blockRow struct {
 	// i is the block's index in the document now, and pass the sync that
 	// last saw it.
 	i, pass int
-	// top is the room above it, alpha how far it faded in: blocks but text
-	// fade as a whole. A negative top is room only while fmShown is true,
-	// above the block after front matter that Block alone may show.
-	top, alpha *ui.Signal[float32]
+	// look is the room above it and how far it faded in, which its box
+	// shows. lookSig follows it for a box made while text streams in or
+	// fades; a box made once the view settled shows it fixed.
+	look    blockLook
+	lookSig *ui.Signal[blockLook]
+	// fixed says its elements show what it was as they were made: its
+	// box's look and an item's marker, which a row made anew shows if
+	// they change (setLook).
+	fixed bool
 	// The text of a paragraph, a heading or a cell: what it was made of,
 	// its spans, and the pieces its RichText is made of; plain is its
 	// text, as a cell's name.
@@ -560,13 +580,18 @@ type blockRow struct {
 	para   para
 	pieces *ui.Signal[[]*pieceRow]
 	plain  *ui.Signal[string]
-	// The blocks inside it, and their rows by key.
+	// The blocks inside it, and their rows by key, made for the blocks
+	// that hold others.
 	kids   *ui.Signal[[]*blockRow]
 	kidMap map[blockKey]*blockRow
-	// An item's number and check box, and the name of its check box.
-	number *ui.Signal[int]
-	task   *ui.Signal[parser.Task]
-	label  *ui.Signal[string]
+	// An item's marker and the name of its check box, which signals
+	// follow but in a fixed item's; a table's row and cell's number,
+	// and a footnote's.
+	marker    itemMarker
+	labelText string
+	number    *ui.Signal[int]
+	task      *ui.Signal[parser.Task]
+	label     *ui.Signal[string]
 	// taskRev and taskEnd key the label cache above: the revision
 	// and end of the item's first paragraph when it was taken.
 	taskRev uint32
@@ -598,9 +623,62 @@ type blockSeen struct {
 
 var seenSeed = maphash.MakeSeed()
 
+// blockLook is the room above a block, and how far it faded in: blocks
+// but text fade as a whole. A negative top is room only while fmShown is
+// true, above the block after front matter that Block alone may show.
+type blockLook struct{ top, alpha float32 }
+
+// itemMarker is what an item's marker shows: its number and check box.
+type itemMarker struct {
+	number int
+	task   parser.Task
+}
+
 func newRow(k blockKey) *blockRow {
-	return &blockRow{key: k, top: ui.NewSignal(float32(0)), alpha: ui.NewSignal(float32(1)),
-		kids: ui.NewSignalFunc[[]*blockRow](nil, slices.Equal), kidMap: map[blockKey]*blockRow{}}
+	return &blockRow{key: k, look: blockLook{alpha: 1}}
+}
+
+// kidsSignal returns the signal of r's rows, made as they are first
+// shown or set.
+func kidsSignal(r *blockRow) *ui.Signal[[]*blockRow] {
+	if r.kids == nil {
+		r.kids = ui.NewSignalFunc[[]*blockRow](nil, slices.Equal)
+	}
+	return r.kids
+}
+
+// kidRows returns r's rows.
+func (r *blockRow) kidRows() []*blockRow {
+	if r.kids == nil {
+		return nil
+	}
+	return r.kids.Peek()
+}
+
+// settled reports whether the view shows its text as it will stay:
+// nothing streams in or fades, so that what it makes now can be fixed.
+func (st *viewState) settled() bool { return !st.doc.Streaming() && st.fade == nil }
+
+// setLook gives row, among parent's, its look, and returns it, or a row
+// made anew for its block if its box shows another look, fixed.
+func (st *viewState) setLook(parent, row *blockRow, l blockLook) *blockRow {
+	switch {
+	case row.lookSig != nil:
+		row.lookSig.Set(l)
+	case row.fixed && l != row.look:
+		row = st.renewRow(parent, row)
+	}
+	row.look = l
+	return row
+}
+
+// renewRow replaces row, among parent's, by a new one for its block, for
+// which the view makes elements anew: row's show what it was, fixed.
+func (st *viewState) renewRow(parent, row *blockRow) *blockRow {
+	n := newRow(row.key)
+	n.i, n.pass = row.i, row.pass
+	parent.kidMap[row.key] = n
+	return n
 }
 
 func rowKey(r *blockRow) *blockRow { return r }
@@ -660,11 +738,10 @@ func (st *viewState) syncKids(r *blockRow, parent int, tight bool, base spanStyl
 				top = max(top, th.em(th.Headings[b.Level-1].Top))
 			}
 		}
-		row := st.rowOf(r, j)
 		if fmHidden {
 			top, fmHidden = -top, false
 		}
-		row.top.Set(top)
+		row := st.setLook(r, st.rowOf(r, j), blockLook{top, st.alphaOf(j)})
 		st.syncRow(row, j, tight, base)
 		kids.add(row)
 		prevHeading = 0
@@ -688,6 +765,9 @@ func (st *viewState) rowOf(r *blockRow, j int) *blockRow {
 	k := st.keyOf(j)
 	row := r.kidMap[k]
 	if row == nil {
+		if r.kidMap == nil {
+			r.kidMap = map[blockKey]*blockRow{}
+		}
 		row = newRow(k)
 		r.kidMap[k] = row
 	}
@@ -705,7 +785,7 @@ type kidList struct {
 }
 
 // kidsOf starts the rows of r.
-func (st *viewState) kidsOf(r *blockRow) kidList { return kidList{cur: r.kids.Peek()} }
+func (st *viewState) kidsOf(r *blockRow) kidList { return kidList{cur: r.kidRows()} }
 
 // add adds row after those added.
 func (k *kidList) add(row *blockRow) {
@@ -729,9 +809,13 @@ func (st *viewState) setKids(r *blockRow, kids *kidList) {
 			delete(r.kidMap, k)
 		}
 	}
+	publishKids(r, kids)
+}
+
+func publishKids(r *blockRow, kids *kidList) {
 	switch {
 	case kids.changed:
-		r.kids.Set(kids.out)
+		kidsSignal(r).Set(kids.out)
 	case kids.n < len(kids.cur):
 		// Fewer, the first the same.
 		r.kids.Set(slices.Clone(kids.cur[:kids.n]))
@@ -753,15 +837,6 @@ func (st *viewState) syncRow(r *blockRow, j int, tight bool, base spanStyle) {
 			r.seen = now
 			r.ver.Update(func(n int) int { return n + 1 })
 		}
-	}
-	switch b.Kind {
-	case parser.Paragraph, parser.Heading, parser.List, parser.Quote:
-	default:
-		a := float32(1)
-		if st.fade != nil {
-			a = st.fade(b.Start)
-		}
-		r.alpha.Set(a)
 	}
 	switch b.Kind {
 	case parser.Paragraph:
@@ -795,6 +870,20 @@ func (st *viewState) syncRow(r *blockRow, j int, tight bool, base spanStyle) {
 	case parser.FootnoteDefinition:
 		st.syncKids(r, j, false, base)
 	}
+}
+
+// alphaOf returns how far block j faded in: blocks but text fade as a
+// whole.
+func (st *viewState) alphaOf(j int) float32 {
+	b := st.doc.Block(j)
+	switch b.Kind {
+	case parser.Paragraph, parser.Heading, parser.List, parser.Quote:
+		return 1
+	}
+	if st.fade != nil {
+		return st.fade(b.Start)
+	}
+	return 1
 }
 
 // syncPara makes the spans of the text of block j anew where it changed,
@@ -842,17 +931,23 @@ func (st *viewState) syncPara(r *blockRow, j int, base spanStyle) bool {
 // rest follows the piece.
 type pieceRow struct {
 	kind uint8
-	// spans are its words, and cur those it was given last.
-	spans *ui.Signal[[]ui.Span]
+	// cur are its words, which spans follows but in a fixed row.
 	cur   []ui.Span
-	// link is what a link does, tip what its tooltip says.
+	spans *ui.Signal[[]ui.Span]
+	// link is what a link does; tip follows what its tooltip says
+	// (link.tip) but in a fixed row.
 	link paraLink
 	tip  *ui.Signal[string]
-	// obj is the object, size its width, height and depth, and el the
-	// element drawing it.
+	// obj is the object, sz its width, height and depth, which size
+	// follows but in a fixed row, and el the element drawing it.
 	obj  mathObject
+	sz   [3]float32
 	size *ui.Signal[[3]float32]
 	el   ui.Element
+	// fixed says its elements show what it was as they were made, as a
+	// finished paragraph's do: one showing other words, tip or size is
+	// made anew.
+	fixed bool
 }
 
 // The kinds of pieceRow, as bits: words or an object, in a link or not,
@@ -880,47 +975,62 @@ func kindOf(p *para, pc piece) uint8 {
 
 // syncPieces makes the rows of the pieces of r's paragraph follow them:
 // those that stay their kind take what changed, so that a paragraph
-// streaming in sets the words of its last piece alone.
+// streaming in sets the words of its last piece alone. A settled view's
+// rows are fixed, without signals, and made anew as they change.
 func (st *viewState) syncPieces(r *blockRow) {
 	p := &r.para
 	var cur []*pieceRow
 	if r.pieces != nil {
 		cur = r.pieces.Peek()
 	}
+	keeps := func(k int, pc piece, from int) bool {
+		return k < len(cur) && cur[k].kind == kindOf(p, pc) && (!cur[k].fixed || cur[k].shows(p, pc, from))
+	}
 	same := len(cur) == len(p.pieces)
+	from := 0
 	for k, pc := range p.pieces {
-		if !same || cur[k].kind != kindOf(p, pc) {
+		if !same || !keeps(k, pc, from) {
 			same = false
 			break
 		}
+		from = pc.end
 	}
 	rows := cur
 	if !same {
+		fixed := st.settled()
 		rows = make([]*pieceRow, len(p.pieces))
+		from = 0
 		for k, pc := range p.pieces {
-			kind := kindOf(p, pc)
-			if k < len(cur) && cur[k].kind == kind {
+			if keeps(k, pc, from) {
 				rows[k] = cur[k]
 			} else {
-				rows[k] = newPieceRow(kind)
+				rows[k] = newPieceRow(kindOf(p, pc), fixed)
 			}
+			from = pc.end
 		}
 	}
-	from := 0
+	from = 0
 	for k, pc := range p.pieces {
 		row := rows[k]
 		if pc.link != 0 {
 			row.link = p.links[pc.link-1]
-			row.tip.Set(row.link.tip)
+			if row.tip != nil {
+				row.tip.Set(row.link.tip)
+			}
 		}
 		if pc.obj != 0 {
 			row.obj = p.objects[pc.obj-1]
-			row.size.Set([3]float32{row.obj.w, row.obj.h, row.obj.depth})
+			row.sz = [3]float32{row.obj.w, row.obj.h, row.obj.depth}
+			if row.size != nil {
+				row.size.Set(row.sz)
+			}
 			// It may draw otherwise at the same size.
 			row.el.Repaint()
 		} else if spans := p.spans[from:pc.end]; !slices.EqualFunc(spans, row.cur, sameSpan) {
 			row.cur = spans
-			row.spans.Set(spans)
+			if row.spans != nil {
+				row.spans.Set(spans)
+			}
 		}
 		from = pc.end
 	}
@@ -931,9 +1041,24 @@ func (st *viewState) syncPieces(r *blockRow) {
 	}
 }
 
-// newPieceRow returns a row for a piece of the kind.
-func newPieceRow(kind uint8) *pieceRow {
-	row := &pieceRow{kind: kind}
+// shows reports whether row, fixed, shows piece pc of p, from span from.
+func (row *pieceRow) shows(p *para, pc piece, from int) bool {
+	if pc.link != 0 && p.links[pc.link-1].tip != row.link.tip {
+		return false
+	}
+	if pc.obj != 0 {
+		o := &p.objects[pc.obj-1]
+		return [3]float32{o.w, o.h, o.depth} == row.sz
+	}
+	return slices.EqualFunc(p.spans[from:pc.end], row.cur, sameSpan)
+}
+
+// newPieceRow returns a row for a piece of the kind, fixed or not.
+func newPieceRow(kind uint8, fixed bool) *pieceRow {
+	row := &pieceRow{kind: kind, fixed: fixed}
+	if fixed {
+		return row
+	}
 	if kind&pieceObject != 0 {
 		row.size = ui.NewSignal([3]float32{})
 	} else {
@@ -947,7 +1072,7 @@ func newPieceRow(kind uint8) *pieceRow {
 
 // sameSpan reports whether two spans look alike.
 func sameSpan(a, b ui.Span) bool {
-	return a.Text == b.Text && a.Style == b.Style &&
+	return a.Text == b.Text && a.Style == b.Style && a.Box == b.Box &&
 		a.ObjectWidth == b.ObjectWidth && a.ObjectHeight == b.ObjectHeight && a.ObjectDescent == b.ObjectDescent
 }
 
@@ -958,15 +1083,14 @@ func (st *viewState) scrollToNote(label string) {
 	}
 }
 
-// follow does what a click on link l does: Options.OnLink's, else it
-// scrolls to a footnote or an anchor, or opens its destination in the
-// browser if it is safe to, else nothing.
+// follow handles footnotes directly and gives OnLink first choice on
+// all other links.
 func (st *viewState) follow(l *paraLink) {
 	switch dest := l.dest; {
 	case l.note != "":
 		st.scrollToNote(l.note)
-	case st.o.OnLink != nil:
-		st.o.OnLink(dest)
+	case st.o.OnLink != nil && st.o.OnLink(dest):
+		return
 	case strings.HasPrefix(dest, "#"):
 		// To a heading, or the block AnchorBlock finds.
 		st.scrollToAnchor(dest)
@@ -1067,26 +1191,37 @@ func (st *viewState) sameResolved(i int, p *para) bool {
 
 // blocks makes the blocks of r.
 func (st *viewState) blocks(c *ui.Context, r *blockRow) {
-	ui.For(r.kids, rowKey, func(r *blockRow) { st.block(c, r) })
+	ui.For(kidsSignal(r), rowKey, func(r *blockRow) { st.block(c, r) })
 }
 
 // block makes the elements of a block: a box holding the room above it,
 // fading as a whole where it does, and what it shows.
 func (st *viewState) block(c *ui.Context, r *blockRow) {
-	box := ui.Column().Style(style.Dynamic(func() style.Attr {
-		top := r.top.Get()
-		if top < 0 {
-			top = 0
-			if st.fmShown.Get() {
-				top = -r.top.Peek()
+	var box ui.Element
+	if r.lookSig == nil && st.settled() && r.look.top >= 0 && r.look.alpha >= 1 {
+		// It shows as it will stay; a change makes it anew (setLook).
+		r.fixed = true
+		box = ui.Column().Style(style.Padding(r.look.top, 0, 0, 0))
+	} else {
+		if r.lookSig == nil {
+			r.lookSig = ui.NewSignal(r.look)
+		}
+		box = ui.Column().Style(style.Dynamic(func() style.Attr {
+			l := r.lookSig.Get()
+			top := l.top
+			if top < 0 {
+				top = 0
+				if st.fmShown.Get() {
+					top = -l.top
+				}
 			}
-		}
-		s := style.Padding(top, 0, 0, 0)
-		if a := r.alpha.Get(); a < 1 {
-			s = style.Of(s, style.Opacity(a))
-		}
-		return s
-	}))
+			s := style.Padding(top, 0, 0, 0)
+			if l.alpha < 1 {
+				s = style.Of(s, style.Opacity(l.alpha))
+			}
+			return s
+		}))
+	}
 	r.el = box
 	if st.o.Block == nil {
 		box.Children(func() { st.making(r, func() { st.content(c, r) }) })
@@ -1204,15 +1339,19 @@ func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
 // itself at its size, standing on the baseline.
 func (st *viewState) piece(row *pieceRow) {
 	if row.kind&pieceObject == 0 {
-		el := ui.Spans(row.spans)
+		var el ui.Element
+		if row.fixed {
+			el = ui.Spans(row.cur)
+		} else {
+			el = ui.Spans(row.spans)
+		}
 		if row.kind&pieceLink != 0 {
 			st.linkOf(el, row)
 		}
 		return
 	}
 	link := row.kind&pieceLink != 0
-	el := ui.Box().Style(style.Dynamic(func() style.Attr {
-		sz := row.size.Get()
+	look := func(sz [3]float32) style.Attr {
 		s := style.Of(style.Width(sz[0]), style.Height(sz[1]+sz[2]), style.NoShrink(true))
 		if sz[2] > 0 {
 			// Its depth below the baseline, as it stands on its bottom.
@@ -1222,7 +1361,14 @@ func (st *viewState) piece(row *pieceRow) {
 			s = style.Of(s, style.Cursor(style.CursorPointer))
 		}
 		return s
-	})).Draw(func(p *ui.Painter, b ui.Rect) {
+	}
+	var el ui.Element
+	if row.fixed {
+		el = ui.Box().Style(look(row.sz))
+	} else {
+		el = ui.Box().Style(style.Dynamic(func() style.Attr { return look(row.size.Get()) }))
+	}
+	el.Draw(func(p *ui.Painter, b ui.Rect) {
 		if d := row.obj.draw; d != nil {
 			d(p, b)
 		}
@@ -1245,13 +1391,20 @@ func (st *viewState) linkOf(el ui.Element, row *pieceRow) {
 	el.OnClick(func() { st.follow(&row.link) })
 	if pv := st.o.Preview; pv != nil {
 		// A tip it leaves empty is the theme's, of its title or address.
-		ui.TooltipBase(el, row.tip, func(tip ui.Element) {
+		fill := func(tip ui.Element) {
 			if row.link.live {
 				if fill := pv(row.link.dest); fill != nil {
 					fill(tip)
 				}
 			}
-		})
+		}
+		if row.fixed {
+			ui.TooltipBase(el, row.link.tip, fill)
+		} else {
+			ui.TooltipBase(el, row.tip, fill)
+		}
+	} else if row.fixed {
+		el.Tooltip(row.link.tip)
 	} else {
 		el.Tooltip(row.tip)
 	}
@@ -1292,16 +1445,13 @@ func (st *viewState) syncList(r *blockRow, j int, base spanStyle) {
 	d := st.doc
 	th := &st.th
 	b := d.Block(j)
-	if r.width == nil {
+	if r.width == nil && b.Ordered {
+		// As wide as the last number: an unordered list's stays.
 		r.width = ui.NewSignal(th.em(th.ListIndent))
 	}
 	items := st.kidsOf(r)
 	n := b.Number
 	for k := j + 1; k < b.Next; k = d.Block(k).Next {
-		item := st.rowOf(r, k)
-		if item.number == nil {
-			item.number, item.task, item.label = ui.NewSignal(0), ui.NewSignal(parser.NoTask), ui.NewSignal("")
-		}
 		top := float32(0)
 		if items.n > 0 {
 			gap := th.BlockSpacing
@@ -1310,10 +1460,19 @@ func (st *viewState) syncList(r *blockRow, j int, base spanStyle) {
 			}
 			top = th.em(gap)
 		}
-		item.top.Set(top)
 		ib := d.Block(k)
-		item.number.Set(n)
-		item.task.Set(ib.Task)
+		item := st.setLook(r, st.rowOf(r, k), blockLook{top, 1})
+		if m := (itemMarker{n, ib.Task}); m != item.marker {
+			if item.fixed {
+				item = st.renewRow(r, item)
+				item.look = blockLook{top, 1}
+			}
+			item.marker = m
+			if item.number != nil {
+				item.number.Set(n)
+				item.task.Set(ib.Task)
+			}
+		}
 		if ib.Task != parser.NoTask {
 			// The label is its first paragraph's plain text, kept
 			// until that paragraph changes, as syncPara keeps spans.
@@ -1324,7 +1483,10 @@ func (st *viewState) syncList(r *blockRow, j int, base spanStyle) {
 			}
 			if rev != item.taskRev || end != item.taskEnd {
 				item.taskRev, item.taskEnd = rev, end
-				item.label.Set(st.taskName(k))
+				item.labelText = st.taskName(k)
+				if item.label != nil {
+					item.label.Set(item.labelText)
+				}
 			}
 		}
 		st.syncKids(item, k, b.Tight, base)
@@ -1360,10 +1522,22 @@ func (st *viewState) list(c *ui.Context, r *blockRow) {
 	}
 	ordered, marker := r.key.ordered, st.doc.Block(r.i).Marker
 	ui.Column().Role(ui.RoleList).Children(func() {
-		ui.For(r.kids, rowKey, func(item *blockRow) {
-			item.el = ui.Row().Role(ui.RoleListItem).Style(style.Dynamic(func() style.Attr {
-				return style.Of(style.Align(style.Start), style.Padding(item.top.Get(), 0, 0, 0))
-			}))
+		ui.For(kidsSignal(r), rowKey, func(item *blockRow) {
+			if item.lookSig == nil && item.marker.task == parser.NoTask && st.settled() {
+				// It shows as it will stay; a change makes it anew
+				// (setLook), but a task's, which keeps its check box and
+				// the focus in it.
+				item.fixed = true
+				item.el = ui.Row().Role(ui.RoleListItem).Style(style.Align(style.Start), style.Padding(item.look.top, 0, 0, 0))
+			} else {
+				if item.lookSig == nil {
+					item.lookSig = ui.NewSignal(item.look)
+					item.number, item.task, item.label = ui.NewSignal(item.marker.number), ui.NewSignal(item.marker.task), ui.NewSignal(item.labelText)
+				}
+				item.el = ui.Row().Role(ui.RoleListItem).Style(style.Dynamic(func() style.Attr {
+					return style.Of(style.Align(style.Start), style.Padding(item.lookSig.Get().top, 0, 0, 0))
+				}))
+			}
 			item.el.Children(func() {
 				st.marker(r, item, ordered, marker, depth)
 				ui.Column().Style(style.Grow(1), style.MinWidth(0)).Children(func() { st.blocks(c, item) })
@@ -1376,9 +1550,35 @@ func (st *viewState) list(c *ui.Context, r *blockRow) {
 // box.
 func (st *viewState) marker(list, item *blockRow, ordered bool, marker byte, depth int) {
 	th := &st.th
-	box := ui.Row().Style(style.Dynamic(func() style.Attr {
-		return style.Of(style.Width(list.width.Get()), style.NoShrink(true))
-	})).Unselectable()
+	var box ui.Element
+	if ordered {
+		box = ui.Row().Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Width(list.width.Get()), style.NoShrink(true))
+		}))
+	} else {
+		box = ui.Row().Style(style.Width(th.em(th.ListIndent)), style.NoShrink(true))
+	}
+	box.Unselectable()
+	bullet := func() {
+		bullets := [...]string{"•", "◦", "▪"}
+		ui.Text(bullets[min(depth, 2)]).Style(style.TextColor(th.Muted), style.Width(th.em(th.ListIndent)-th.em(0.5)), style.TextAlign(style.Center))
+	}
+	number := func(n any) {
+		ui.Textf("%d%c", n, marker).Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.TextColor(th.Muted), style.Width(list.width.Get()-th.em(0.4)), style.TextAlign(style.End))
+		}))
+	}
+	if item.fixed {
+		// Neither a task nor another number but as a row made anew.
+		box.Children(func() {
+			if ordered {
+				number(item.marker.number)
+			} else {
+				bullet()
+			}
+		})
+		return
+	}
 	box.Children(func() {
 		// A task's check box is made once, as a control keeps the focus
 		// while the source checks and unchecks it.
@@ -1387,12 +1587,9 @@ func (st *viewState) marker(list, item *blockRow, ordered bool, marker byte, dep
 			case task:
 				st.checkBox(item)
 			case ordered:
-				ui.Textf("%d%c", item.number, marker).Style(style.Dynamic(func() style.Attr {
-					return style.Of(style.TextColor(th.Muted), style.Width(list.width.Get()-th.em(0.4)), style.TextAlign(style.End))
-				}))
+				number(item.number)
 			default:
-				bullets := [...]string{"•", "◦", "▪"}
-				ui.Text(bullets[min(depth, 2)]).Style(style.TextColor(th.Muted), style.Width(th.em(th.ListIndent)-th.em(0.5)), style.TextAlign(style.Center))
+				bullet()
 			}
 		})
 	})
@@ -1490,7 +1687,6 @@ func (st *viewState) syncFootnotes() {
 			row.number = ui.NewSignal(0)
 		}
 		row.number.Set(st.notes[parser.NormalizeLabel(b.Label())])
-		row.top.Set(st.th.em(0.25))
 		st.syncKids(row, i, false, spanStyle{color: st.th.Muted, size: st.th.em(0.875)})
 		rows.add(row)
 	}
@@ -1563,7 +1759,7 @@ func (st *viewState) scrollToBlock(i int) {
 
 // rowOfBlock returns the row showing block i among r's, nil for none.
 func (st *viewState) rowOfBlock(r *blockRow, i int) *blockRow {
-	for _, k := range r.kids.Peek() {
+	for _, k := range r.kidRows() {
 		if k.pass != st.pass {
 			continue
 		}

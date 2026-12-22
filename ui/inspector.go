@@ -900,13 +900,17 @@ func (in *inspector) styled(id nodeID, s uint32) uint32 {
 
 // keepStyles keeps the styles the edits hold: those under them, and
 // those they made.
-func (in *inspector) keepStyles(keep func(uint32)) {
+func (in *inspector) keepStyles(t *styleTable) {
 	for _, ed := range in.edits {
-		keep(ed.orig)
-		keep(ed.made)
-		keep(ed.madeOf)
+		t.keep(&ed.orig)
+		t.keep(&ed.made)
+		t.keep(&ed.madeOf)
 	}
 }
+
+// keepsStyles reports whether the inspector keeps ids of styles: those
+// of its edits.
+func (in *inspector) keepsStyles() bool { return len(in.edits) != 0 }
 
 // setEdits sets the changes of the Styles tab to id's style, and applies
 // them.
@@ -1033,6 +1037,24 @@ func inspectUntracked() {
 		log.Printf("mygo: %s reads a signal outside any binding: it reads it once, as the component is made, and never again (read it in a function given to the element, or with Peek or ui.Untrack on purpose)", at)
 	}
 	u.seen[at]++
+}
+
+// inspStrayPlaces are the places that placed a scroll container's child
+// from outside it, each logged once.
+var inspStrayPlaces map[string]bool
+
+// inspectStrayPlace logs, once for each place, an Element.Place of a
+// scroll container's child by a Placer outside the container.
+func inspectStrayPlace() {
+	at := untrackedAt()
+	if at == "" || inspStrayPlaces[at] {
+		return
+	}
+	if inspStrayPlaces == nil {
+		inspStrayPlaces = map[string]bool{}
+	}
+	inspStrayPlaces[at] = true
+	log.Printf("mygo: %s places the child of a scroll container from a Placer outside it: the container does not scroll over it, and lays it out again as its style says (place the scroll container, and give its child a Placer of its own)", at)
 }
 
 // inspOwnedWrites are the places that wrote signals in owned scopes, in

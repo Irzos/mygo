@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/egoist/mygo/internal/automationdiscovery"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -76,9 +77,10 @@ func errorf(code, format string, args ...any) *Error {
 // the focused one, else the first. Methods are called from the goroutines
 // of connections, and hop to the main thread for what they touch.
 type driver interface {
+	instance() automationdiscovery.Identity
 	windows() ([]windowInfo, error)
 	tree(window int) (int, *platform.AccessTree, map[uint64]any, error)
-	act(window int, ev platform.SurfaceEvent) error
+	act(window int, ev platform.SurfaceEvent, key []byte) error
 	input(window int, evs []platform.SurfaceEvent) error
 	menu(window int, path []string) error
 	capture(window int) ([]byte, error)
@@ -147,6 +149,15 @@ func call(d driver, req request) (any, error) {
 	switch req.Method {
 	case "":
 		return nil, errorf(codeInvalid, "the request has no method")
+	case "instance":
+		if err := params(req, &struct{}{}); err != nil {
+			return nil, err
+		}
+		id := d.instance()
+		if id.PID == 0 {
+			return nil, errorf(codeUnsupported, "this app uses an explicit socket")
+		}
+		return id, nil
 	case "windows":
 		if err := params(req, &struct{}{}); err != nil {
 			return nil, err
@@ -353,7 +364,7 @@ func act(d driver, p actParams) (any, error) {
 	case p.ID != 0 && hasKey:
 		return nil, errorf(codeInvalid, "act takes an id or a key, not both")
 	}
-	id := uint64(p.ID)
+	var key []byte
 	if hasKey {
 		// Decoded and written anew, for keys to compare equal however the
 		// client escapes their characters, as & or \u0026.
@@ -363,34 +374,40 @@ func act(d driver, p actParams) (any, error) {
 		if err := dec.Decode(&v); err != nil {
 			return nil, errorf(codeInvalid, "key: %v", err)
 		}
-		want, err := json.Marshal(v)
+		var err error
+		key, err = json.Marshal(v)
 		if err != nil {
 			return nil, errorf(codeInvalid, "key: %v", err)
 		}
-		_, t, keys, err := d.tree(p.Window)
-		if err != nil {
-			return nil, err
+	}
+	ev := platform.SurfaceEvent{Kind: platform.AccessAction, ID: uint64(p.ID), Action: kind, Text: p.Text, From: p.From, To: p.To}
+	return done{}, d.act(p.Window, ev, key)
+}
+
+// Resolve keys against the same frame that receives the action. Another
+// main-thread turn can replace an item while keeping its key.
+func resolveAction(ev *platform.SurfaceEvent, key []byte, tree *platform.AccessTree, keys map[uint64]any) error {
+	if len(key) == 0 {
+		return nil
+	}
+	n := 0
+	for _, node := range tree.Nodes {
+		k, ok := keys[node.ID]
+		if !ok {
+			continue
 		}
-		n := 0
-		for _, node := range t.Nodes {
-			k, ok := keys[node.ID]
-			if !ok {
-				continue
-			}
-			if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, want) {
-				id = node.ID
-				n++
-			}
-		}
-		switch {
-		case n == 0:
-			return nil, errorf(codeNoElement, "no element has the key %s", p.Key)
-		case n > 1:
-			return nil, errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, p.Key)
+		if b, err := json.Marshal(keyJSON(k)); err == nil && bytes.Equal(b, key) {
+			ev.ID = node.ID
+			n++
 		}
 	}
-	ev := platform.SurfaceEvent{Kind: platform.AccessAction, ID: id, Action: kind, Text: p.Text, From: p.From, To: p.To}
-	return done{}, d.act(p.Window, ev)
+	switch {
+	case n == 0:
+		return errorf(codeNoElement, "no element has the key %s", key)
+	case n > 1:
+		return errorf(codeInvalid, "%d elements have the key %s: act on one by its id", n, key)
+	}
+	return nil
 }
 
 // treeJSON is the tree request's answer: the elements of window's last

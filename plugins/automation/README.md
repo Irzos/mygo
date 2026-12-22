@@ -28,8 +28,11 @@ it prints:
 ```sh
 go install github.com/egoist/mygo/plugins/automation/cmd/mygo-automation
 mygo-automation skills
+mygo-automation list
+mygo-automation open --pid 1234 # use the PID from list
 ```
 
-It listens only when `MYGO_AUTOMATION` is set, and builds without the
+Start a desktop app without `MYGO_AUTOMATION` to find it with `list`.
+An explicit socket stays out of discovery. Builds without the
 inspector (`-tags mygo_noinspector`, the release builds of `mygo build`)
 leave it out. See [the documentation](../../docs/plugins/automation.md).

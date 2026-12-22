@@ -226,5 +226,6 @@
   "permissionBluetooth": "蓝牙",
   "permissionMediaAppleMusic": "媒体与 Apple Music",
   "guideDrag": "将{app}拖入上方列表以允许{permission}。",
-  "guideDragHint": "拖入"
+  "guideDragHint": "拖入",
+  "undoStep": "{step, select, typing {键入} paste {粘贴} cut {剪切} deleteLines {删除行} moveLines {移动行} duplicate {创建副本} indent {缩进} comment {注释} joinLines {合并行} transpose {交换} sortLines {排序行} changeCase {更改大小写} trimWhitespace {删除尾随空白} replace {替换} replaceAll {全部替换} revert {还原更改} completion {补全} snippet {代码片段} format {格式} link {链接} other {}}"
 }

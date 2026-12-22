@@ -370,6 +370,9 @@ func checkForUpdates(ctx context.Context) {
 - `Enabled` reports whether the app can update itself: it was built with
   updates, and it can write where it is installed. Development builds
   cannot, and `Check` returns `mygo.ErrUpdatesDisabled` in them.
+- `mygo.CompareUpdateVersions(a, b)` orders version strings the same way
+  `Check` does (numeric fields, pre-releases before releases), returning
+  `-1`, `0`, or `1`, for apps that compare versions in their own update UI.
 - `Check` and `Install` go through the proxy of the system's settings,
   or of `HTTPS_PROXY` when it is set (see [proxies](native.md#proxies)).
   They follow a redirect only to HTTPS, and not past ten.
@@ -381,14 +384,15 @@ func checkForUpdates(ctx context.Context) {
 
 An app behind a corporate proxy, with CA roots of its own, or with a
 `RoundTripper` that applies its own policy gives the updater its client
-with `mygo.Updater.SetHTTPClient`. The feed of mygo.config.ts and the
+with `updater.SetHTTPClient` of the updater plugin (`plugins/updater`),
+which apps without its window may call too. The feed of mygo.config.ts and the
 files it names are then fetched through it, the update window's and
 `Check` and `Install`'s alike:
 
 ```go
 transport := netproxy.Transport().Clone() // keeps the system's proxy
 transport.TLSClientConfig = &tls.Config{RootCAs: companyRoots}
-mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
+updater.SetHTTPClient(&http.Client{Transport: transport})
 ```
 
 - It applies to the requests that start after it, from any goroutine,
@@ -404,7 +408,7 @@ mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
   Its `Transport` and `Jar` must be safe for concurrent use.
 - An update source ([below](#your-own-update-service)) makes its own
   requests: the client does not apply to it.
-- It is not available in builds for browsers (`GOOS=js`), which have no
+- It does nothing in builds for browsers (`GOOS=js`), which have no
   updater.
 
 ## Your own update service
@@ -482,3 +486,103 @@ An app replaces itself, so it must be able to write where it is installed:
 
 Apps installed by a package manager, such as the Debian package in
 `/opt`, are updated by it instead: `Enabled` is false for them.
+
+## Apps installed with MyGo 0.x
+
+On Linux, apps need GTK 4.14 or later, where apps built with MyGo 0.x
+ran on GTK 3. An installed 0.x app installs the newest version of its
+feed without checking the system first: it checks the `signature` that
+the manifests keep for it, and it keeps no copy of itself. On a system
+without GTK 4.14, such as Ubuntu 22.04 or Debian 12, the update installs
+and the app no longer starts, until the user installs it again. macOS
+and Windows have no such limit.
+
+If your app shipped on Linux with MyGo 0.x, publish its builds where
+0.x apps don't look, and a last 0.x release that moves to them where the
+system can run them:
+
+1. Give the new releases a feed of their own: a new `tagPrefix`, such as
+   `app-v`, or a new `url`. `mygo build -upload` creates releases with a
+   `tagPrefix` that don't become the repository's latest, which 0.x apps
+   read. Point your install command at a release with the new prefix,
+   such as `…/releases/download/app-v1.0.0/install.sh`, which installs
+   the newest one and checks GTK first.
+2. Once the first of them is published, publish a last 0.x release on the
+   old feed, whose app reads the new feed with `mygo.Updater.SetSource`
+   where the system can run it: always on macOS and Windows, and on Linux
+   where `libgtk-4.so.1` is 4.14 or later. Elsewhere it stays on the old
+   feed, where it is the latest version. Copies of older 0.x versions
+   update to it first.
+
+The last 0.x release, with the new releases tagged `app-v` on GitHub:
+
+```go
+// newFeed reads the manifests of the releases tagged app-v.
+type newFeed struct{}
+
+func (newFeed) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
+	body, err := get(ctx, "https://api.github.com/repos/you/my-app/releases?per_page=30")
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	var releases []struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(body).Decode(&releases); err != nil {
+		return nil, err
+	}
+	for _, r := range releases {
+		if strings.HasPrefix(r.Tag, "app-v") && !r.Draft && !r.Prerelease {
+			// A universal macOS build reads update-darwin-universal.json.
+			return get(ctx, "https://github.com/you/my-app/releases/download/"+r.Tag+"/update-"+runtime.GOOS+"-"+runtime.GOARCH+".json")
+		}
+	}
+	return nil, errors.New("no release tagged app-v")
+}
+
+func (newFeed) Open(ctx context.Context, url string) (io.ReadCloser, error) {
+	return get(ctx, url)
+}
+
+func get(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// hasGTK414 reports whether the system has GTK 4.14 or later, whose
+// library is named after its version: libgtk-4.so.1.1400.2 is 4.14.2.
+func hasGTK414() bool {
+	for _, pattern := range []string{"/usr/lib/*/libgtk-4.so.1.*", "/usr/lib64/libgtk-4.so.1.*", "/usr/lib/libgtk-4.so.1.*"} {
+		files, _ := filepath.Glob(pattern)
+		for _, f := range files {
+			var minor, micro int
+			if _, err := fmt.Sscanf(strings.TrimPrefix(filepath.Base(f), "libgtk-4.so.1."), "%d.%d", &minor, &micro); err == nil && minor/100 >= 14 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Before the app checks for updates:
+if runtime.GOOS != "linux" || hasGTK414() {
+	mygo.Updater.SetSource(newFeed{})
+}
+```
+
+Users the last 0.x release stays with can install the new version with
+its install script once their system has GTK 4.14.

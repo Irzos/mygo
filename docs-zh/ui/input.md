@@ -89,6 +89,7 @@ ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 - `el.AutoFocus()` 在元素显示时把焦点交给它，与 HTML 的 `autofocus` 相同：表单的第一个字段、对话框的按钮。
 - `el.TabStop(false)` 让元素可以通过单击或 `Focus` 获得焦点，而 Tab 会跳过它，与 HTML 的 `tabindex="-1"` 相同。
 - `el.OnFocusLeave(func())` 在焦点离开元素及其内部（包括附着在它们上的浮层），或窗口失去键盘时运行：组合框关闭它的列表，行内编辑器提交。
+- `c.Blur()` 清除键盘焦点并收起软键盘。
 - `c.FocusTakesText()` 报告具有焦点的元素是否接收输入的文本（文本字段、非只读的编辑器）。快捷键已经会把输入文字的键让给它；它用来保护接收字母的 `OnKey`，例如包含筛选字段的列表的按字母跳转。
 - `c.FocusInOverlay()` 报告焦点是否在打开的浮层（菜单、弹出框或对话框）中，`c.FocusSelectsText()` 报告焦点是否在用户可以选择但不能编辑的文本上（可选择的文本、只读的字段或编辑器）。在单击之后移动焦点（例如移到离它最近的控件）的应用，在两者之一为 true 时让焦点留在原处。
 
@@ -134,6 +135,7 @@ ui.Shortcut(ui.Cmd, ui.KeyS, save)
 - 焦点优先：如果具有焦点的元素或其祖先在 `OnKey` 中处理了该键，快捷键不会运行。
 - 接收文本的字段会接收输入文字的键：字段具有焦点时，`ui.Shortcut(0, ui.KeyJ, …)` 和 `ui.Shortcut(ui.Shift, ui.KeyJ, …)` 会让出该键，其祖先的 `Element.OnShortcut` 也一样，所以 J 会输入到字段中。带 Cmd 或 Ctrl 的快捷键照常运行；带 Alt 的也照常运行，但在 macOS 和 Mac 上的浏览器中除外，那里 Option 会输入文字。
 - 模态浮层（`ui.Dialog`、`ui.AlertDialog`）打开期间，会暂停在它们外部注册的快捷键。
+- 当元素既忽略输入（`IgnoreInput`）又对屏幕阅读器隐藏（`AccessHidden`）时，其内部注册的快捷键会暂停，例如正在淡出的浮层。单独设置其中一项时快捷键仍然有效。
 - `ui.ShortcutText(mods, key)` 按平台菜单的方式格式化快捷键（macOS 上为 `⌘K`、`⇧⌘Z`；其他平台为 `Ctrl+K`、`Ctrl+Shift+Z`）。
 - 在快捷键的处理器中，`c.ShortcutRepeated()` 报告该键是否被按住并在重复，用于不该重复的快捷键。
 
@@ -197,6 +199,7 @@ ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
 - `Element.OnLongPress(func())` 在手指静止按住元素时运行。
 - `Element.DragAxis(s.Horizontal | s.Vertical)` 让带 `OnPointer` 的元素沿一个轴认领触摸拖动，同时不妨碍外围滚动容器沿另一个轴滚动。
 - `Element.PullToRefresh(refreshing, fn)` 为滚动容器添加下拉刷新，拉过阈值时调用 `fn`，由 `refreshing`（`*ui.Signal[bool]`）跟踪完成。
+- `Element.KeyboardDismiss()` 在手指于元素内开始拖动时清除焦点并收起软键盘。
 
 ## 拖入的文件
 

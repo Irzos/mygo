@@ -17,6 +17,9 @@ func (ed *editor) run(cmd Command) bool {
 	}
 	r := &ed.view.text
 	extra := ed.wordChars()
+	if step, ok := commandSteps[cmd]; ok {
+		defer ed.naming(step)()
+	}
 	switch cmd {
 	case MoveLeft, SelectLeft:
 		return ed.move(cmd == SelectLeft, func(s sel) int {

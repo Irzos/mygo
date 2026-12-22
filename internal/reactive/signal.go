@@ -4,6 +4,11 @@ import "fmt"
 
 // Signal holds a value that memos and effects read and are run again for
 // when it changes.
+//
+// The zero Signal is ready to use, holding the zero value, as a field of
+// a struct the app keeps by pointer: every write wakes what reads it, as
+// NewSignalFunc's with a nil equal (NewSignal's compares with ==).
+// Readers link to its address, so it must not be copied once used.
 type Signal[T any] struct {
 	n     node
 	value T

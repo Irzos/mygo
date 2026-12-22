@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/internal/text"
@@ -22,13 +23,15 @@ import (
 // styles ask for. An editor has one; a diff one per side.
 type view struct {
 	// semantic are the colors given over the highlighter's.
-	semantic semanticTokens
-	buf      *Buffer
-	text     rope.Text
-	version  uint64
-	hl       Highlighter // the buffer's, as of the last frame
-	hlGen    int         // counts the highlighters the view had
-	readOnly bool
+	semantic  semanticTokens
+	buf       *Buffer
+	text      rope.Text
+	version   uint64
+	hl        Highlighter // the buffer's, as of the last frame
+	hlGen     int         // counts the highlighters the view had
+	hlRev     uint64      // the buffer's hlRev last seen
+	hlPending bool        // Highlight returned false on the last frame
+	readOnly  bool
 	// bracketColors colors the brackets by their depth.
 	bracketColors bool
 	// depths are how deep the brackets nest at the lines, and indents
@@ -48,8 +51,12 @@ type view struct {
 	wrapWidth  float32
 	// wrapIndentMode is where the rows after a wrapped line's first start.
 	wrapIndentMode WrapIndent
-	scale          float32
-	theme          *Theme
+	// align places the rows of lines in alignWidth: at its start, in its
+	// middle or at its end (State.TextAlign).
+	align      style.Alignment
+	alignWidth float32
+	scale      float32
+	theme      *Theme
 	// sys is the text system of the window the editor draws in, which
 	// build sets of the context each frame: a Tester's window shapes
 	// apart from the others' shared system (#1722). A view styled before
@@ -117,6 +124,8 @@ type view struct {
 	tokScratch  []Token
 	faceScratch []faceRun
 	spanScratch []text.Span
+	segScratch  []dispSeg
+	tabScratch  []byte
 
 	// faceWidths measure non-regular token faces by faceTable index, as
 	// widths does the regular one (faceWidths[0] is unused).
@@ -200,6 +209,20 @@ type rowLayout struct {
 	indent   float32
 	pieces   []rowPiece
 	width    float32
+	// gap is the room a justified row adds after each space between
+	// gapFrom and gapTo, the displayed bytes from its first word to the
+	// end of its last.
+	gap            float32
+	gapFrom, gapTo int
+}
+
+// gapsBefore returns the room the justified row r adds before displayed
+// byte d: gap for each space between its words before d.
+func (r *rowLayout) gapsBefore(s string, d int) float32 {
+	if r.gap == 0 || d <= r.gapFrom {
+		return 0
+	}
+	return r.gap * float32(strings.Count(s[r.gapFrom:min(d, r.gapTo)], " "))
 }
 
 type rowPiece struct {
@@ -208,6 +231,9 @@ type rowPiece struct {
 	l        *text.Layout
 	ascii    bool
 	width    float32
+	// spaced is l with its glyphs moved by the gaps of a justified row,
+	// as it paints.
+	spaced *text.Layout
 }
 
 const pieceBytes = 2048
@@ -338,15 +364,34 @@ type charWidths struct {
 	style text.Style
 	sys   *text.System
 	ascii [128]float32
-	other map[rune]float32
-	mono  float32 // the advance of every printable ASCII character, if one
+	// bmp caches BMP runes (0x80..0xFFFF) in lazily allocated 256-entry
+	// float32 pages; unallocated pages point to uncachedBMPPage (all -1) so
+	// hot lookups read directly without nil checks or bit twiddling.
+	bmp   *[256]*[256]float32
+	other map[rune]float32 // non-BMP runes (>= 0x10000)
+	mono  float32          // the advance of every printable ASCII character, if one
+	ready bool
 }
 
+var uncachedBMPPage = func() (p [256]float32) {
+	for i := range p {
+		p[i] = -1
+	}
+	return p
+}()
+
+var uncachedBMPTable = func() (t [256]*[256]float32) {
+	for i := range t {
+		t[i] = &uncachedBMPPage
+	}
+	return t
+}()
+
 func (w *charWidths) reset(style text.Style, sys *text.System) {
-	if w.style == style && w.other != nil {
+	if w.style == style && (w.ready || w.other != nil) {
 		return
 	}
-	*w = charWidths{style: style, sys: sys, other: map[rune]float32{}}
+	*w = charWidths{style: style, sys: sys, ready: true}
 	for i := range w.ascii {
 		w.ascii[i] = -1
 	}
@@ -374,20 +419,65 @@ func (w *charWidths) reset(style text.Style, sys *text.System) {
 const asciiPrintableCode = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
 
 func (w *charWidths) of(r rune) float32 {
-	if r < 128 {
+	if uint32(r) < 128 {
 		if v := w.ascii[r]; v >= 0 {
 			return v
 		}
 		if r < ' ' {
 			return 0
 		}
+		return w.measureASCII(r)
+	}
+	if uint32(r) < 0x10000 {
+		if w.bmp != nil {
+			if v := w.bmp[uint32(r)>>8][r&0xff]; v >= 0 {
+				return v
+			}
+		}
+		return w.measureBMP(r)
 	}
 	if v, ok := w.other[r]; ok {
 		return v
 	}
+	return w.measureOther(r)
+}
+
+func (w *charWidths) measureASCII(r rune) float32 {
+	l := shapeText(orShared(w.sys), text.Params{Text: string(r), Style: w.style, NoWrap: true, KeepSpaces: true})
+	v := l.Width
+	if v >= 0 {
+		w.ascii[r] = v
+	}
+	return v
+}
+
+func (w *charWidths) measureBMP(r rune) float32 {
+	l := shapeText(orShared(w.sys), text.Params{Text: string(r), Style: w.style, NoWrap: true, KeepSpaces: true})
+	v := l.Width
+	if v >= 0 {
+		if w.bmp == nil {
+			t := uncachedBMPTable
+			w.bmp = &t
+		}
+		hi := uint32(r) >> 8
+		page := w.bmp[hi]
+		if page == &uncachedBMPPage {
+			p := uncachedBMPPage
+			page = &p
+			w.bmp[hi] = page
+		}
+		page[r&0xff] = v
+	}
+	return v
+}
+
+func (w *charWidths) measureOther(r rune) float32 {
 	l := shapeText(orShared(w.sys), text.Params{Text: string(r), Style: w.style, NoWrap: true, KeepSpaces: true})
 	v := l.Width
 	if len(w.other) < 4096 {
+		if w.other == nil {
+			w.other = map[rune]float32{}
+		}
 		w.other[r] = v
 	}
 	return v
@@ -610,6 +700,124 @@ func (v *view) rewrap() {
 	v.measured.reset()
 }
 
+// setAlign places the rows of lines at the start, in the middle or at the
+// end of width, or justifies them (SpaceBetween); another alignment is
+// Start.
+func (v *view) setAlign(a style.Alignment, width float32) {
+	if a != style.Center && a != style.End && a != style.SpaceBetween {
+		a, width = style.Start, 0
+	}
+	width = float32(math.Floor(float64(width)))
+	if a == v.align && width == v.alignWidth {
+		return
+	}
+	v.align, v.alignWidth = a, width
+	v.lines.m = nil
+	v.measured.reset()
+}
+
+// alignedIndent returns where row starts once placed in the room of the
+// view: its indent, and in the middle or at the end the room its text
+// leaves, the spaces it ends with not counted, as a word processor does.
+// It returns the width of row that the line's width counts too: when the
+// row is placed, those spaces hang past the room by up to two characters,
+// and more of them widen the line so that a caret after them shows.
+func (v *view) alignedIndent(l *lineLayout, row *rowLayout) (float32, float32) {
+	if v.align != style.Center && v.align != style.End {
+		return row.indent, row.width
+	}
+	end := row.to
+	for end > row.from && l.disp[end-1] == ' ' {
+		end--
+	}
+	w := row.width
+	if end < row.to {
+		w -= v.runsWidth(l.disp, l.faces, end, row.to)
+	}
+	shown := max(w, row.width-2*v.charWidth)
+	room := v.alignWidth - row.indent - w
+	if room <= 0 {
+		return row.indent, shown
+	}
+	if v.align == style.Center {
+		room = float32(math.Round(float64(room / 2)))
+	}
+	return row.indent + room, shown
+}
+
+// justify widens the spaces between the words of row so that its last
+// word ends at the end of the room. The spaces it starts and ends with
+// keep their width; a row with one word, or with right-to-left text,
+// whose carets do not follow its bytes, stays as it is.
+func (v *view) justify(l *lineLayout, row *rowLayout) {
+	from, to := row.from, row.to
+	for from < to && l.disp[from] == ' ' {
+		from++
+	}
+	for to > from && l.disp[to-1] == ' ' {
+		to--
+	}
+	if hasRTL(l.disp[from:to]) {
+		return
+	}
+	n := strings.Count(l.disp[from:to], " ")
+	if n == 0 {
+		return
+	}
+	w := row.width
+	if to < row.to {
+		w -= v.runsWidth(l.disp, l.faces, to, row.to)
+	}
+	room := v.alignWidth - row.indent - w
+	if room <= 0 {
+		return
+	}
+	row.gap, row.gapFrom, row.gapTo = room/float32(n), from, to
+	row.width += room
+}
+
+// hasRTL reports whether s has a letter of a right-to-left script, as
+// the text system tells a paragraph's direction.
+func hasRTL(s string) bool {
+	for _, r := range s {
+		if r >= 0x590 && unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam) {
+			return true
+		}
+	}
+	return false
+}
+
+// spaced returns the layout of piece p of row r as it paints: with its
+// glyphs moved by the gaps of the row when it is justified.
+func (v *view) spaced(l *lineLayout, r *rowLayout, p *rowPiece) *text.Layout {
+	lay := v.piece(l, p)
+	if r.gap == 0 {
+		return lay
+	}
+	if p.spaced != nil {
+		return p.spaced
+	}
+	var bytesOf []int
+	if !p.ascii {
+		bytesOf = runeBytes(l.disp[p.from:p.to])
+	}
+	out := *lay
+	out.Lines = slices.Clone(lay.Lines)
+	for i := range out.Lines {
+		gs := slices.Clone(out.Lines[i].Glyphs)
+		for k := range gs {
+			d := p.from + gs[k].Cluster
+			if bytesOf != nil && gs[k].Cluster < len(bytesOf) {
+				d = p.from + bytesOf[gs[k].Cluster]
+			}
+			gs[k].X += r.gapsBefore(l.disp, d) - r.gapsBefore(l.disp, p.from)
+		}
+		out.Lines[i].Glyphs = gs
+	}
+	p.spaced = &out
+	return p.spaced
+}
+
 // setBuffer shows another buffer.
 func (v *view) setBuffer(b *Buffer) {
 	if v.buf == b {
@@ -618,6 +826,11 @@ func (v *view) setBuffer(b *Buffer) {
 	v.buf = b
 	v.text, v.version = b.snapshot()
 	v.hl = nil
+	v.hlRev = 0
+	if b != nil {
+		v.hlRev = b.hlRev.Load()
+	}
+	v.hlPending = false
 	v.depths, v.indents = bracketDepths{}, lineIndents{}
 	v.lines.m = nil
 	v.measured.reset()
@@ -637,6 +850,7 @@ func (v *view) sync(moved func(cs []change)) bool {
 	changes, version, text, ok := v.buf.changesTo(v.version)
 	if version == v.version && ok {
 		v.text = text
+		v.syncHLRev()
 		return true
 	}
 	old := v.text
@@ -706,11 +920,18 @@ func (v *view) sync(moved func(cs []change)) bool {
 // those the changes touch go, and those after them move, keeping their
 // layouts, which an edit of a line does not change. Their tokens may: the
 // lines from the first changed on ask the highlighter again
-// (lineLayout.exact).
+// (lineLayout.exact), and for a custom Highlighter lines above it do too,
+// as closing a fence, heading underline or tag can recolour earlier lines.
 func (v *view) moveLines(cs []change) {
 	if len(v.lines.m) == 0 || len(cs) == 0 {
 		return
 	}
+	// Scan small batches directly; larger ones can use ordered lookup.
+	if len(cs) > 64 {
+		v.moveLinesMany(cs)
+		return
+	}
+	allTokens := v.customHighlighter()
 	// One edit that keeps its line numbers can reuse the cache in place.
 	// A batch can shift lines between edits even if the total is unchanged.
 	if len(cs) == 1 {
@@ -718,6 +939,9 @@ func (v *view) moveLines(cs []change) {
 		if c.oldLine == c.newLine && c.oldEndLine == c.newEndLine {
 			for n, l := range v.lines.m {
 				if n < c.newLine {
+					if allTokens {
+						l.exact = false
+					}
 					continue
 				}
 				if n < c.newEndLine || n == c.newEndLine && !c.keepsEndLine {
@@ -729,6 +953,13 @@ func (v *view) moveLines(cs []change) {
 			return
 		}
 	}
+	v.moveLinesScan(cs)
+}
+
+// moveLinesScan is moveLines for a small batch: each layout looks through
+// the changes in turn.
+func (v *view) moveLinesScan(cs []change) {
+	allTokens := v.customHighlighter()
 	moved := make(map[int]*lineLayout, len(v.lines.m))
 	first := cs[0].newLine
 	for n, l := range v.lines.m {
@@ -754,12 +985,79 @@ func (v *view) moveLines(cs []change) {
 			continue
 		}
 		l.n = to
-		if to >= first {
+		if to >= first || allTokens {
 			l.exact = false
 		}
 		moved[to] = l
 	}
 	v.lines.m = moved
+}
+
+// moveLinesMany is moveLines for a large, ordered batch of changes.
+func (v *view) moveLinesMany(cs []change) {
+	allTokens := v.customHighlighter()
+	first := cs[0].newLine
+	// Dense batches of edits within individual lines can retain the cache
+	// in place. Bound the check by the number of cached layouts so a
+	// large off-screen batch still uses the inexpensive ordered lookup.
+	if len(cs) <= len(v.lines.m) && editsKeepLines(cs) {
+		for _, c := range cs {
+			delete(v.lines.m, c.oldLine)
+		}
+		for n, l := range v.lines.m {
+			l.n = n
+			if n >= first || allTokens {
+				l.exact = false
+			}
+		}
+		return
+	}
+	moved := make(map[int]*lineLayout, len(v.lines.m))
+	for n, l := range v.lines.m {
+		to := n
+		switch {
+		case n < cs[0].oldLine:
+			// Before the batch, the line number is unchanged.
+		case n > cs[len(cs)-1].oldEndLine:
+			c := cs[len(cs)-1]
+			to += c.newEndLine - c.oldEndLine
+		default:
+			// The old end lines are ordered, including ties. Find
+			// the first change that can touch n; the preceding
+			// change carries the cumulative shift.
+			i := 0
+			if n > cs[0].oldEndLine {
+				i = sort.Search(len(cs), func(i int) bool { return cs[i].oldEndLine >= n })
+			}
+			c := cs[i]
+			if n >= c.oldLine {
+				if n != c.oldEndLine || !c.keepsEndLine {
+					continue
+				}
+				to = c.newEndLine
+			} else {
+				c = cs[i-1]
+				to += c.newEndLine - c.oldEndLine
+			}
+		}
+		l.n = to
+		if to >= first || allTokens {
+			l.exact = false
+		}
+		moved[to] = l
+	}
+	v.lines.m = moved
+}
+
+// editsKeepLines reports whether every edit touches just one line and
+// preserves its number. Equal total line counts alone do not suffice.
+func editsKeepLines(cs []change) bool {
+	for _, c := range cs {
+		if c.oldLine != c.oldEndLine || c.oldLine != c.newLine || c.newLine != c.newEndLine || c.keepsEndLine {
+			return false
+		}
+	}
+	return true
 }
 
 // settleLines puts the lines laid out that edits moved where they now
@@ -780,6 +1078,40 @@ func (v *view) settleLines() {
 	}
 }
 
+// customHighlighter reports whether v uses an app-supplied Highlighter
+// rather than plain text or the default line-by-line tokenHighlighter.
+func (v *view) customHighlighter() bool {
+	if v.hl == nil {
+		return false
+	}
+	_, ok := v.hl.(*tokenHighlighter)
+	return !ok
+}
+
+// invalidateTokens marks cached lines so they ask the highlighter for
+// tokens again without discarding their layouts.
+func (v *view) invalidateTokens() {
+	for _, l := range v.lines.m {
+		l.exact = false
+	}
+	for _, child := range v.styleViews {
+		child.invalidateTokens()
+	}
+}
+
+// syncHLRev catches up with any highlighter invalidate calls on v.buf.
+func (v *view) syncHLRev() {
+	if v.buf == nil {
+		return
+	}
+	if rev := v.buf.hlRev.Load(); rev != v.hlRev {
+		v.hlRev = rev
+		v.invalidateTokens()
+		v.hlGen++
+		v.depths = bracketDepths{}
+	}
+}
+
 // advanceSyntax has the buffer's highlighter work toward the tokens of
 // the lines up to upTo, for at most budget, and reports whether they are
 // ready.
@@ -788,7 +1120,14 @@ func (v *view) advanceSyntax(upTo int, budget time.Duration) bool {
 		return true
 	}
 	if hl := v.followHighlighter(); hl != nil {
-		return hl.Highlight(upTo, budget)
+		wasPending := v.hlPending
+		ready := hl.Highlight(upTo, budget)
+		v.hlPending = !ready
+		if wasPending && v.customHighlighter() {
+			v.invalidateTokens()
+		}
+		v.syncHLRev()
+		return ready
 	}
 	return true
 }
@@ -801,6 +1140,8 @@ func (v *view) followHighlighter() Highlighter {
 		// Another language: the lines laid out with the old one's tokens
 		// go, and what was found of its brackets.
 		v.hl = hl
+		v.hlRev = v.buf.hlRev.Load()
+		v.hlPending = false
 		v.lines.m = nil
 		v.hlGen++
 		v.depths, v.indents = bracketDepths{}, lineIndents{}
@@ -808,7 +1149,9 @@ func (v *view) followHighlighter() Highlighter {
 			// Its tokens may show in other faces, of other widths.
 			v.measured.reset()
 		}
+		return hl
 	}
+	v.syncHLRev()
 	return hl
 }
 
@@ -834,14 +1177,18 @@ func (v *view) line(n int) *lineLayout {
 		if !l.exact {
 			// A guess: the highlighter may know better now. The layout
 			// depends on the tokens only through their faces.
-			l.toks, l.exact = v.tokens(n, l.text, l.toks[:0])
-			l.rainbow.ok = false
-			if v.styled {
-				v.faceScratch = v.facesOf(l, v.faceScratch[:0])
-				if !slices.Equal(v.faceScratch, l.faces) {
-					delete(v.lines.m, n)
-					v.measured.forget(n, n)
-					return v.line(n)
+			v.tokScratch, l.exact = v.tokens(n, l.text, v.tokScratch[:0])
+			if !slices.Equal(l.toks, v.tokScratch) {
+				l.toks = append(l.toks[:0], v.tokScratch...)
+				l.rainbow.ok = false
+				v.depths.invalidate(n)
+				if v.styled {
+					v.faceScratch = v.facesOf(l, v.faceScratch[:0])
+					if !slices.Equal(v.faceScratch, l.faces) {
+						delete(v.lines.m, n)
+						v.measured.forget(n, n)
+						return v.line(n)
+					}
 				}
 			}
 		}
@@ -1429,9 +1776,17 @@ func (v *view) layoutRows(l *lineLayout) {
 		}
 		// The rows of a wrapped line are shaped as they show, not all
 		// of a long line's at once, but those wrapBreaks shaped to fit.
-		v.shapeRow(l, &row, len(breaks) > 0, fit)
+		// A row is placed by its width, which only shaping gives
+		// exactly: the rows of an aligned line that fits are shaped at
+		// once, those of a longer one are placed by their summed widths.
+		v.shapeRow(l, &row, len(breaks) > 0 && (v.align == style.Start || !fit), fit)
+		if v.align == style.SpaceBetween && i < len(breaks) {
+			v.justify(l, &row)
+		}
+		var shown float32
+		row.indent, shown = v.alignedIndent(l, &row)
 		l.rows = append(l.rows, row)
-		l.width = max(l.width, row.indent+row.width)
+		l.width = max(l.width, row.indent+shown)
 		from = to
 	}
 	if v.wrap {
@@ -1521,7 +1876,12 @@ func (v *view) wrapBreaks(s string, faces []faceRun, fit bool) []int {
 	var breaks []int
 	indent := float32(0)
 	for start := 0; ; {
-		end := v.rowEnd(s, faces, start, indent)
+		var end int
+		if len(faces) == 0 {
+			end = v.rowEndPlain(s, start, indent)
+		} else {
+			end = v.rowEnd(s, faces, start, indent)
+		}
 		if fit {
 			end = v.fitRow(s, faces, start, end, indent)
 		}
@@ -1536,19 +1896,136 @@ func (v *view) wrapBreaks(s string, faces []faceRun, fit bool) []int {
 	}
 }
 
+// wrapRowCount returns the number of soft-wrapped rows of s without allocating
+// a breaks slice, matching len(v.wrapBreaks(s, faces, false)) + 1.
+func (v *view) wrapRowCount(s string, faces []faceRun) int {
+	if !v.wrap || v.wrapWidth <= 0 {
+		return 1
+	}
+	if len(faces) == 0 && v.widths.mono > 0 && float32(len(s))*v.widths.mono <= v.wrapWidth {
+		return 1
+	}
+	rows := 1
+	indent := float32(0)
+	for start := 0; ; {
+		var end int
+		if len(faces) == 0 {
+			end = v.rowEndPlain(s, start, indent)
+		} else {
+			end = v.rowEnd(s, faces, start, indent)
+		}
+		if end >= len(s) {
+			return rows
+		}
+		if rows == 1 {
+			indent = v.wrapIndent(s)
+		}
+		rows++
+		start = end
+	}
+}
+
+// rowEndPlain is rowEnd for the common len(faces) == 0 case: it avoids face
+// binary searches and per-rune interface/map overhead, decodes ASCII and valid
+// 3-byte BMP UTF-8 inline, and classifies each rune once.
+func (v *view) rowEndPlain(s string, start int, x float32) int {
+	n := len(s)
+	if start < 0 || start >= n {
+		return n
+	}
+	cw := &v.widths
+	wrapWidth := v.wrapWidth
+	asciiW := &cw.ascii
+	bmp := cw.bmp
+	if bmp == nil {
+		bmp = &uncachedBMPTable
+	}
+	last := -1
+	var prevMask uint16
+	rem := s[start:]
+	for off := 0; len(rem) > 0; {
+		b0 := rem[0]
+		var w float32
+		var cls uint8
+		var size int
+		if b0 < utf8.RuneSelf {
+			size = 1
+			cls = asciiBreakClass[b0]
+			w = asciiW[b0]
+			if w < 0 {
+				w = cw.of(rune(b0))
+			}
+		} else if b0 >= 0xE0 && b0 < 0xF0 && len(rem) >= 3 {
+			b2 := rem[2]
+			b1 := rem[1]
+			if ((b1^0x80)|(b2^0x80))&0xC0 == 0 && (b0 != 0xE0 || b1 >= 0xA0) && (b0 != 0xED || b1 < 0xA0) {
+				r := rune(b0&0x0F)<<12 | rune(b1&0x3F)<<6 | rune(b2&0x3F)
+				size = 3
+				if uint32(r-0x4E00) <= 0x9FFF-0x4E00 {
+					cls = brkCJK
+				} else {
+					cls = breakClass(r)
+				}
+				w = bmp[uint32(r)>>8][r&0xff]
+				if w < 0 {
+					w = cw.measureBMP(r)
+					if cw.bmp != nil {
+						bmp = cw.bmp
+					}
+				}
+			} else {
+				var r rune
+				r, size = utf8.DecodeRuneInString(rem)
+				cls = breakClass(r)
+				w = cw.of(r)
+				if cw.bmp != nil {
+					bmp = cw.bmp
+				}
+			}
+		} else {
+			var r rune
+			r, size = utf8.DecodeRuneInString(rem)
+			cls = breakClass(r)
+			w = cw.of(r)
+			if cw.bmp != nil {
+				bmp = cw.bmp
+			}
+		}
+		if prevMask&(uint16(1)<<cls) != 0 {
+			last = start + off
+		}
+		nx := x + w
+		if nx > wrapWidth && off > 0 {
+			if last > start {
+				return last
+			}
+			return start + off
+		}
+		x = nx
+		prevMask = breakPairMask[cls&15]
+		off += size
+		rem = rem[size:]
+	}
+	return n
+}
+
 // rowEnd returns where the row of s from start ends, x into it after
 // its indent, by the advances of its characters: at the last place to
 // break before the first character past the wrap width, else before that
 // character, or at the end of s.
 func (v *view) rowEnd(s string, faces []faceRun, start int, x float32) int {
-	fi := sort.Search(len(faces), func(k int) bool { return faces[k].end > start })
+	fi := 0
+	if len(faces) > 0 {
+		fi = sort.Search(len(faces), func(k int) bool { return faces[k].end > start })
+	}
 	cw := &v.widths
 	var obj float32
 	last := -1 // the last place to break
-	var prev rune
+	var prevCls uint8
 	for i, r := range s[start:] {
 		i += start
-		if i > start && canBreak(prev, r) {
+		cls := breakClass(r)
+		if i > start && breakPairMask[prevCls]&(uint16(1)<<cls) != 0 {
 			last = i
 		}
 		if len(faces) > 0 {
@@ -1571,7 +2048,7 @@ func (v *view) rowEnd(s string, faces []faceRun, start int, x float32) int {
 			return i
 		}
 		x += w
-		prev = r
+		prevCls = cls
 	}
 	return len(s)
 }
@@ -1649,20 +2126,104 @@ func (v *view) wrapIndent(s string) float32 {
 	return min(w, v.wrapWidth/2)
 }
 
+// Rune classes for soft-wrap break opportunities (canBreak). Every codepoint
+// maps to one of these 12 equivalence classes so adjacent-rune break checks
+// reduce to a single bit test in breakPairMask without re-classifying prev.
+const (
+	brkSpace uint8 = iota
+	brkWord
+	brkOther
+	brkASCIIOpen
+	brkASCIICloseBoth
+	brkASCIICloseCJK
+	brkASCIINoBreakAfter
+	brkCJK
+	brkOpenCJK
+	brkOpenOther
+	brkCloseCJK
+	brkCloseOther
+	numBreakClasses
+)
+
+var asciiBreakClass = func() (t [utf8.RuneSelf]uint8) {
+	for c := range utf8.RuneSelf {
+		r := rune(c)
+		switch {
+		case r == ' ' || r == '\t':
+			t[c] = brkSpace
+		case r == '_' || (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z'):
+			t[c] = brkWord
+		case r == '(' || r == '[' || r == '{':
+			t[c] = brkASCIIOpen
+		case r == '.' || r == ',' || r == ';' || r == ':' || r == ')' || r == ']' || r == '}':
+			t[c] = brkASCIICloseBoth
+		case r == '!' || r == '?':
+			t[c] = brkASCIICloseCJK
+		case r == '>' || r == '\'' || r == '"':
+			t[c] = brkASCIINoBreakAfter
+		default:
+			t[c] = brkOther
+		}
+	}
+	return t
+}()
+
+var breakPairMask = func() (m [16]uint16) {
+	isOpen := func(c uint8) bool { return c == brkOpenCJK || c == brkOpenOther }
+	isClose := func(c uint8) bool { return c == brkCloseCJK || c == brkCloseOther }
+	isCJKClass := func(c uint8) bool { return c == brkCJK || c == brkOpenCJK || c == brkCloseCJK }
+	for prev := range numBreakClasses {
+		for cur := range numBreakClasses {
+			var ok bool
+			switch {
+			case isClose(cur) || isOpen(prev):
+				ok = false
+			case prev == brkSpace:
+				ok = cur != brkSpace
+			case isCJKClass(cur) || isCJKClass(prev):
+				ok = cur != brkASCIICloseBoth && cur != brkASCIICloseCJK && prev != brkASCIIOpen
+			default:
+				ok = (prev == brkWord) != (cur == brkWord) &&
+					cur != brkSpace && cur != brkASCIICloseBoth && cur != brkASCIINoBreakAfter
+			}
+			if ok {
+				m[prev] |= uint16(1) << cur
+			}
+		}
+	}
+	return m
+}()
+
+func breakClass(r rune) uint8 {
+	if uint32(r) < utf8.RuneSelf {
+		return asciiBreakClass[r]
+	}
+	if r >= 0x4E00 && r <= 0x9FFF {
+		return brkCJK
+	}
+	if closing(r) {
+		if isCJK(r) {
+			return brkCloseCJK
+		}
+		return brkCloseOther
+	}
+	if opening(r) {
+		if isCJK(r) {
+			return brkOpenCJK
+		}
+		return brkOpenOther
+	}
+	if isCJK(r) {
+		return brkCJK
+	}
+	if isWordRune(r) {
+		return brkWord
+	}
+	return brkOther
+}
+
 func canBreak(prev, r rune) bool {
-	// Kinsoku: closing punctuation does not start a row, nor opening
-	// punctuation end one.
-	if closing(r) || opening(prev) {
-		return false
-	}
-	if prev == ' ' || prev == '\t' {
-		return r != ' ' && r != '\t'
-	}
-	if isCJK(r) || isCJK(prev) {
-		// Nor ASCII punctuation, next to CJK.
-		return !(r < utf8.RuneSelf && strings.ContainsRune(".,;:!?)]}", r)) && !(prev < utf8.RuneSelf && strings.ContainsRune("([{", prev))
-	}
-	return isWordRune(prev) != isWordRune(r) && r != ' ' && r != '\t' && !strings.ContainsRune(".,;:)]}>'\"", r)
+	return breakPairMask[breakClass(prev)]&(uint16(1)<<breakClass(r)) != 0
 }
 
 // closing tells whether r is punctuation that does not start a row:
@@ -1704,6 +2265,36 @@ func isCJK(r rune) bool {
 	return r >= 0x2e80 && r <= 0x9fff || r >= 0xac00 && r <= 0xd7af || r >= 0xf900 && r <= 0xfaff || r >= 0xff00 && r <= 0xffef
 }
 
+// expandTabsInto appends s with tab characters expanded to spaces into dst,
+// matching view.display's rune-column tab stops and maxTabColumn cap.
+func expandTabsInto(dst []byte, s string, tabSize int) []byte {
+	if tabSize <= 0 {
+		tabSize = 4
+	}
+	col := 0
+	for i := 0; i < len(s); {
+		tab := strings.IndexByte(s[i:], '\t')
+		if tab < 0 {
+			return append(dst, s[i:]...)
+		}
+		seg := s[i : i+tab]
+		dst = append(dst, seg...)
+		if isASCII(seg) {
+			col += len(seg)
+		} else {
+			col += utf8.RuneCountInString(seg)
+		}
+		w := tabSize - col%tabSize
+		if col >= maxTabColumn {
+			w = 1
+		}
+		dst = append(dst, spaces(w)...)
+		col += w
+		i += tab + 1
+	}
+	return dst
+}
+
 // measureWraps measures the wraps of lines not measured yet, from those
 // around near, for at most budget, and reports whether all are measured.
 // Lines hidden, as the unchanged ones a diff folds away, show no rows,
@@ -1725,6 +2316,8 @@ func (v *view) measureWraps(near int, budget time.Duration) bool {
 		return true
 	}
 	start := time.Now()
+	hasInlays := len(v.inlays) > 0
+	hasRepls := len(v.repls) > 0
 	measure := func(i, at int, s string) bool {
 		if w.extra[i] != wrapUnknown {
 			return true
@@ -1733,18 +2326,42 @@ func (v *view) measureWraps(near int, budget time.Duration) bool {
 			v.line(i)
 			return true
 		}
-		disp := s
-		var faces []faceRun
-		if strings.IndexByte(s, '\t') >= 0 || len(v.inlaysIn(at, at+len(s))) > 0 || len(v.replsIn(at, at+len(s))) > 0 {
-			l := &lineLayout{n: i, start: at, text: s}
-			v.display(l)
-			disp = l.disp
+		lineInlays := hasInlays && len(v.inlaysIn(at, at+len(s))) > 0
+		lineRepls := hasRepls && len(v.replsIn(at, at+len(s))) > 0
+		if lineInlays || lineRepls {
+			l := lineLayout{n: i, start: at, text: s, segs: v.segScratch[:0]}
+			v.display(&l)
+			if l.segs != nil {
+				v.segScratch = l.segs[:0]
+			}
+			var faces []faceRun
 			if len(l.reps) > 0 {
 				// The widths of the elements replacements show.
-				faces = v.facesOf(l, nil)
+				faces = v.facesOf(&l, v.faceScratch[:0])
 			}
+			w.set(i, v.wrapRowCount(l.disp, faces))
+			if faces != nil {
+				v.faceScratch = faces[:0]
+			}
+			return true
 		}
-		w.set(i, len(v.wrapBreaks(disp, faces, false))+1)
+		disp := s
+		if _, after, ok := strings.Cut(s, "\t"); ok {
+			ts := v.tabSize
+			if ts <= 0 {
+				ts = 4
+			}
+			if v.wrapWidth <= 0 || (v.widths.mono > 0 && float32(int64(len(s))+int64(1+strings.Count(after, "\t"))*int64(ts-1))*v.widths.mono <= v.wrapWidth) {
+				w.set(i, 1)
+				return true
+			}
+			v.tabScratch = expandTabsInto(v.tabScratch[:0], s, ts)
+			disp = unsafe.String(unsafe.SliceData(v.tabScratch), len(v.tabScratch))
+		}
+		w.set(i, v.wrapRowCount(disp, nil))
+		if cap(v.tabScratch) > 4096 {
+			v.tabScratch = nil
+		}
 		return true
 	}
 	// Those around near first, so what shows is right at once.
@@ -1815,7 +2432,7 @@ func (v *view) xOf(l *lineLayout, r *rowLayout, d int) float32 {
 				idx = utf8.RuneCountInString(l.disp[p.from:d])
 			}
 			x, _, _ := lay.Caret(idx)
-			return r.indent + p.x + x
+			return r.indent + p.x + x + r.gapsBefore(l.disp, d)
 		}
 	}
 	return r.indent
@@ -1824,19 +2441,23 @@ func (v *view) xOf(l *lineLayout, r *rowLayout, d int) float32 {
 // dispAt returns the displayed byte in row r nearest to x, from the row's
 // start.
 func (v *view) dispAt(l *lineLayout, r *rowLayout, x float32) int {
-	x -= r.indent
 	d := r.from
-	for i := range r.pieces {
-		p := &r.pieces[i]
-		if x < p.x+p.width || i == len(r.pieces)-1 {
-			lay := v.piece(l, p)
-			idx := lay.IndexAt(x-p.x, 0)
-			if p.ascii {
-				d = min(p.from+idx, p.to)
-			} else {
-				d = p.from + byteOfRune(l.disp[p.from:p.to], idx)
+	if r.gap > 0 {
+		d = v.spacedDispAt(l, r, x)
+	} else {
+		x -= r.indent
+		for i := range r.pieces {
+			p := &r.pieces[i]
+			if x < p.x+p.width || i == len(r.pieces)-1 {
+				lay := v.piece(l, p)
+				idx := lay.IndexAt(x-p.x, 0)
+				if p.ascii {
+					d = min(p.from+idx, p.to)
+				} else {
+					d = p.from + byteOfRune(l.disp[p.from:p.to], idx)
+				}
+				break
 			}
-			break
 		}
 	}
 	// The end of a row a line wraps after is the start of the next, where
@@ -1853,6 +2474,27 @@ func (v *view) dispAt(l *lineLayout, r *rowLayout, x float32) int {
 		}
 	}
 	return d
+}
+
+// spacedDispAt returns the displayed byte of the justified row r nearest
+// to x, from the row's start: the caret positions of a row only grow
+// along it, so it looks them up by halves.
+func (v *view) spacedDispAt(l *lineLayout, r *rowLayout, x float32) int {
+	at := []int{}
+	for i, c := range l.disp[r.from:r.to] {
+		if !extends(c) {
+			at = append(at, r.from+i)
+		}
+	}
+	at = append(at, r.to)
+	k := sort.Search(len(at), func(k int) bool { return v.xOf(l, r, at[k]) >= x })
+	if k == len(at) {
+		return r.to
+	}
+	if k > 0 && x-v.xOf(l, r, at[k-1]) < v.xOf(l, r, at[k])-x {
+		k--
+	}
+	return at[k]
 }
 
 // byteOfRune returns the byte of s rune i starts at.
@@ -1982,11 +2624,11 @@ func (v *view) paintRow(p *ui.Painter, l *lineLayout, r *rowLayout, x, y, minX, 
 	def := v.theme.Text
 	for pi := range r.pieces {
 		pc := &r.pieces[pi]
-		px := x + r.indent + pc.x
-		if px+pc.width < minX-64 || px > maxX+64 {
+		px := x + r.indent + pc.x + r.gapsBefore(l.disp, pc.from)
+		if px+pc.width+r.gapsBefore(l.disp, pc.to) < minX-64 || px > maxX+64 {
 			continue
 		}
-		lay := v.piece(l, pc)
+		lay := v.spaced(l, r, pc)
 		var bytesOf []int
 		if !pc.ascii {
 			bytesOf = runeBytes(l.disp[pc.from:pc.to])
@@ -2026,6 +2668,10 @@ func (v *view) rangeRects(l *lineLayout, r *rowLayout, a, b int, out []ui.Rect) 
 	}
 	if a == b {
 		return out
+	}
+	if r.gap > 0 {
+		x := v.xOf(l, r, a)
+		return append(out, ui.Rect{X: x, Y: 0, W: v.xOf(l, r, b) - x, H: l.rowHeight})
 	}
 	for pi := range r.pieces {
 		pc := &r.pieces[pi]

@@ -297,6 +297,7 @@ func fuzzyScore(text, query string) (int, bool) {
 // acceptCompletion inserts the completion chosen in place of the word
 // typed, at every caret.
 func (ed *editor) acceptCompletion() bool {
+	defer ed.naming("completion")()
 	cc := &ed.complete
 	if !cc.open() {
 		return false
@@ -430,6 +431,7 @@ func (ct *Theme) SeverityColor(s Severity) style.Color {
 
 // acceptSuggestion inserts the suggestion shown at the caret.
 func (ed *editor) acceptSuggestion() bool {
+	defer ed.naming("completion")()
 	for i, in := range ed.view.inlays {
 		if in.kind == 1 && len(ed.sels) == 1 && ed.sels[0].empty() && ed.sels[0].head == in.at {
 			text := ed.suggestion

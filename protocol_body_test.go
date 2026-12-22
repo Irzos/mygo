@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/protocol"
 )
 
 // Handlers see a body's length, which backends know, as servers' requests
@@ -30,7 +31,7 @@ func TestProtocolContentLength(t *testing.T) {
 
 	var length int64
 	var noBody bool
-	if err := Protocol.HandleFunc("bodylen", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("bodylen", func(w http.ResponseWriter, r *http.Request) {
 		length, noBody = r.ContentLength, r.Body == http.NoBody
 		if r.URL.Path == "/proxy" {
 			r.Host = target.Host
@@ -39,7 +40,7 @@ func TestProtocolContentLength(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("bodylen")
+	defer protocol.Unhandle("bodylen")
 	_, fw := testWindow(t, WindowOptions{})
 	serve := func(path string, header http.Header, body io.ReadCloser) *recorder {
 		t.Helper()

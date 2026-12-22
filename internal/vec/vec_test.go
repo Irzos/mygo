@@ -653,3 +653,47 @@ func TestLineToInteriorMatchesGeneral(t *testing.T) {
 	dst := make([]byte, w*h)
 	z.Mask(dst, w)
 }
+
+func TestRasterizerZeroWidthAndNonFinite(t *testing.T) {
+	// Zero-width masks must not panic when LineTo reaches negative x.
+	var empty Rasterizer
+	empty.Reset(0, 10)
+	empty.MoveTo(-10, 0)
+	empty.LineTo(-5, 1)
+	empty.Mask(nil, 0)
+
+	// Non-finite x/y endpoints must be ignored without poisoning valid coverage.
+	var z Rasterizer
+	const w, h = 16, 16
+	z.Reset(w, h)
+	z.MoveTo(0, 0)
+	z.LineTo(w, 0)
+	z.LineTo(w, h)
+	z.LineTo(0, h)
+	z.LineTo(0, 0)
+
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	z.MoveTo(4, 4)
+	z.LineTo(nan, 12)
+	z.MoveTo(nan, 4)
+	z.LineTo(4, 12)
+	z.MoveTo(2, negInf)
+	z.LineTo(6, 10)
+	z.MoveTo(2, 2)
+	z.LineTo(posInf, 10)
+
+	for i, v := range z.acc {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("z.acc[%d] = %v, want finite value", i, v)
+		}
+	}
+	dst := make([]byte, w*h)
+	z.Mask(dst, w)
+	for i, px := range dst {
+		if px != 255 {
+			t.Fatalf("pixel %d = %d, want 255", i, px)
+		}
+	}
+}

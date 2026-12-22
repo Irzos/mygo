@@ -78,6 +78,32 @@ tiles.Pixelated()
 ui.Image(tiles).Style(s.Width(64), s.Height(64)) // 16×16 pixels, each 4×4
 ```
 
+### Pictures in a store or a signal
+
+A `ui.ImageSource` (a `*Bitmap`, an `*SVG` or a texture) compares with
+`==` by identity: two are equal when they are the same picture. Keep one
+in the app's model as an `ImageSource`, nil for none, and follow it as
+any comparable value: `ui.NewSignal[ui.ImageSource](nil)`, or a
+`Select` of a store, which `Image` takes as it is:
+
+```go
+type Shot struct {
+	Note  string
+	Thumb ui.ImageSource // nil until it is taken
+}
+
+ui.Image(st.Select(func(s *Shot) ui.ImageSource { return s.Thumb })).Fit(ui.Cover)
+```
+
+The `Select` wakes the `Image` only when the shot holds another picture:
+an `Update` of the note, or one that sets the same bitmap again, runs
+nothing. A bitmap whose pixels change shows them through its `Update`,
+which repaints every `Image` showing it without any value changing, so
+identity is what to compare, never pixels, and no `Equal` is needed.
+Holding a `*Bitmap` instead works too, but a nil `*Bitmap` in an
+`ImageSource` is not a nil `ImageSource`: keep the field an
+`ImageSource`.
+
 ## Textures
 
 `ui.Image` also shows a `*native.Texture`, an image a
@@ -165,11 +191,14 @@ across frames. MyGo draws:
   stack as the rest of the window;
 - style sheets and `style` attributes, custom properties (`var(...)`), and
   `@media (prefers-color-scheme: dark)` queries, which follow the window's
-  theme (`Theme.Dark`).
+  theme (`Theme.Dark`);
+- `<image>` with a Base64 or URL-encoded `data:image/svg+xml` source,
+  such as a logo inside a badge. The embedded SVG has its own styles
+  and needs a `viewBox` or positive `width` and `height`.
 
-MyGo leaves out embedded images, patterns, filters, blend modes, text on
-a path, SMIL animation and `@font-face`. `Unsupported` lists what an SVG
-has that MyGo leaves out, empty when it draws all of it:
+`Unsupported` lists external images, raster images, image references
+inside embedded SVGs, patterns, filters, blend modes, text on a path,
+SMIL animation, and `@font-face` when present.
 
 ```go
 svg, err := ui.ParseSVG(data)

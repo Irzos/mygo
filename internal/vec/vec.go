@@ -104,10 +104,16 @@ func (z *Rasterizer) CubeTo(bx, by, cx, cy, dx, dy float32) {
 	}
 }
 
+// finite reports whether v is neither NaN nor infinite.
+func finite(v float32) bool { return v-v == 0 }
+
 // LineTo draws a line from the pen.
 func (z *Rasterizer) LineTo(bx, by float32) {
 	ax, ay := z.penX, z.penY
 	z.penX, z.penY = bx, by
+	if z.w <= 0 {
+		return
+	}
 	dir := float32(1)
 	if ay > by {
 		dir = -1
@@ -116,12 +122,20 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 	if !(by-ay > 0) || by <= 0 || ay >= float32(z.h) {
 		return
 	}
+	// An endpoint that is NaN or infinite makes dxdy, or x below, NaN or
+	// infinite: such an edge is dropped, not let poison the rows.
 	dxdy := (bx - ax) / (by - ay)
+	if !finite(dxdy) {
+		return
+	}
 	x := ax
 	var y0 int
 	if ay < 0 {
 		// Skip the rows above the mask.
 		x += dxdy * (0 - ay)
+		if !finite(x) {
+			return
+		}
 		ay = 0
 		y0 = 0
 	} else {

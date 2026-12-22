@@ -164,6 +164,17 @@ func TestCodeSpanMargin(t *testing.T) {
 	check("Call (`f`), then", "f", [2]float32{hug, hug})
 	check("请看`a`", "a", [2]float32{hug + gap, 0})
 	check("`a`就好", "a", [2]float32{0, hug + gap})
+	// Full-width punctuation draws its ink in one half of its cell, the
+	// other blank: the margin on the side its ink faces the code (#4086).
+	check("白底`Download for Windows`、深灰底`Read documentation`。", "Download for Windows", [2]float32{hug + gap, hug + gap})
+	check("白底`Download for Windows`、深灰底`Read documentation`。", "Read documentation", [2]float32{hug + gap, hug + gap})
+	check("甲、`b`。", "b", [2]float32{hug, hug + gap})
+	check("见（`a`）与「`b`」", "a", [2]float32{hug + gap, hug + gap})
+	check("见「`b`」", "b", [2]float32{hug + gap, hug + gap})
+	check("如下：`a`，", "a", [2]float32{hug, hug + gap})
+	check("`a`（注）", "a", [2]float32{0, hug})
+	check("等待`a`〜", "a", [2]float32{hug + gap, hug + gap})
+	check("イ・`a`・ロ", "a", [2]float32{hug, hug})
 	// Code split into spans, by HTML within it: one ground, with margins
 	// at its ends alone.
 	split := margins("看<code>ab<b>cd</b></code>吧", th)
