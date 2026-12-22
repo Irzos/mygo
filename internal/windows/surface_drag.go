@@ -51,20 +51,23 @@ var (
 var unicodeTextLineEndings = strings.NewReplacer("\r\n", "\r\n", "\r", "\r\n", "\n", "\r\n")
 
 type dragDataObject struct {
-	vtbl      *[12]uintptr
-	refs      int32
-	providers map[uint16]func() ([]byte, error)
-	formats   []uint16
-	extra     map[uint16]stgMedium
-	err       error
-	clipboard bool
-	concealed bool
-	onRelease func()
+	vtbl        *[12]uintptr
+	refs        int32
+	providers   map[uint16]func() ([]byte, error)
+	formats     []uint16
+	extra       map[uint16]stgMedium
+	err         error
+	clipboard   bool
+	concealed   bool
+	onRelease   func()
+	fileFormats []formatEtc
+	fileData    func(formatEtc, *stgMedium) (uintptr, bool)
 }
 type oleDragSource struct {
 	vtbl     *[5]uintptr
 	refs     int32
 	canceled bool
+	dropped  bool // QueryContinueDrag accepted the button release
 	escaped  bool // Escape or CancelDataDrag ended the drag
 }
 type formatEnum struct {
@@ -107,25 +110,31 @@ func initDataSource() {
 		syscall.NewCallback(func(this, format, medium uintptr) uintptr {
 			d := dragObjects[this]
 			f := *(*formatEtc)(native(format))
-			*(*stgMedium)(native(medium)) = stgMedium{}
-			if f.Format == cfBitmap && d.providers[cfBitmap] != nil {
-				return d.renderBitmap(f, (*stgMedium)(native(medium)))
+			m := (*stgMedium)(native(medium))
+			*m = stgMedium{}
+			if d.fileData != nil {
+				if hr, ok := d.fileData(f, m); ok {
+					return hr
+				}
+			}
+			provider := d.providers[f.Format]
+			if f.Format == cfBitmap && provider != nil {
+				return d.renderBitmap(f, m)
 			}
 			if !validDataFormat(f) {
 				return dvFormatEtc
 			}
-			if m, ok := d.extra[f.Format]; ok {
+			if extra, ok := d.extra[f.Format]; ok {
 				if f.Tymed&tymedHGlobal == 0 {
 					return dvFormatEtc
 				}
-				h, _, _ := procOleDuplicateData.Call(m.Handle, uintptr(f.Format), 0)
+				h, _, _ := procOleDuplicateData.Call(extra.Handle, uintptr(f.Format), 0)
 				if h == 0 {
 					return eFail
 				}
-				*(*stgMedium)(native(medium)) = stgMedium{Tymed: tymedHGlobal, Handle: h}
+				*m = stgMedium{Tymed: tymedHGlobal, Handle: h}
 				return sOK
 			}
-			provider := d.providers[f.Format]
 			if provider == nil {
 				return dvFormatEtc
 			}
@@ -146,27 +155,33 @@ func initDataSource() {
 					release(stream)
 					return eFail
 				}
-				*(*stgMedium)(native(medium)) = stgMedium{Tymed: tymedStream, Handle: stream}
+				*m = stgMedium{Tymed: tymedStream, Handle: stream}
 				return sOK
 			}
 			h := dataGlobal(b)
 			if h == 0 {
 				return eFail
 			}
-			*(*stgMedium)(native(medium)) = stgMedium{Tymed: tymedHGlobal, Handle: h}
+			*m = stgMedium{Tymed: tymedHGlobal, Handle: h}
 			return sOK
 		}),
 		notImpl,
 		syscall.NewCallback(func(this, format uintptr) uintptr {
 			d := dragObjects[this]
 			f := *(*formatEtc)(native(format))
-			if f.Format == cfBitmap && d.providers[cfBitmap] != nil {
+			if d.fileData != nil {
+				if hr, ok := d.fileData(f, nil); ok {
+					return hr
+				}
+			}
+			provider := d.providers[f.Format]
+			if f.Format == cfBitmap && provider != nil {
 				if bitmapFormat(f) {
 					return sOK
 				}
 				return dvFormatEtc
 			}
-			if validDataFormat(f) && (d.providers[f.Format] != nil || (f.Tymed&tymedHGlobal != 0 && d.extra[f.Format].Handle != 0)) {
+			if validDataFormat(f) && (provider != nil || (f.Tymed&tymedHGlobal != 0 && d.extra[f.Format].Handle != 0)) {
 				return sOK
 			}
 			return dvFormatEtc
@@ -203,15 +218,17 @@ func initDataSource() {
 			if direction != 1 {
 				return eNotImpl
 			}
-			var formats []formatEtc
-			for _, f := range dragObjects[this].formats {
+			d := dragObjects[this]
+			formats := make([]formatEtc, len(d.fileFormats)+len(d.formats))
+			copy(formats, d.fileFormats)
+			for i, f := range d.formats {
 				format := nativeFormat(f)
-				if provider := dragObjects[this].providers[f]; provider != nil && f == cfBitmap {
+				if provider := d.providers[f]; provider != nil && f == cfBitmap {
 					format.Tymed = tymedGDI
 				} else if provider != nil {
 					format.Tymed |= tymedStream
 				}
-				formats = append(formats, format)
+				formats[len(d.fileFormats)+i] = format
 			}
 			*(*uintptr)(native(out)) = newFormatEnum(formats, 0)
 			return sOK
@@ -231,11 +248,13 @@ func initDataSource() {
 			return uintptr(s.refs)
 		}),
 		syscall.NewCallback(func(this, escape, keys uintptr) uintptr {
-			if escape != 0 || dragSources[this].canceled {
-				dragSources[this].escaped = true
+			s := dragSources[this]
+			if escape != 0 || s.canceled {
+				s.escaped = true
 				return dragDropCancel
 			}
 			if keys&1 == 0 {
+				s.dropped = true
 				return dragDropDrop
 			}
 			return sOK
@@ -284,8 +303,9 @@ func initDataSource() {
 	}
 }
 
+// The enumerator and its clones share the immutable snapshot of formats.
 func newFormatEnum(formats []formatEtc, n int) uintptr {
-	e := &formatEnum{vtbl: &formatEnumVtbl, refs: 1, formats: slices.Clone(formats), n: n}
+	e := &formatEnum{vtbl: &formatEnumVtbl, refs: 1, formats: formats, n: n}
 	p := uintptr(unsafe.Pointer(e))
 	formatEnums[p] = e
 	return p
@@ -350,7 +370,7 @@ func newDragData(r platform.DragRequest) uintptr {
 }
 
 func newTransferData(data transfer.Data, session string, clipboard, concealed bool) uintptr {
-	d := &dragDataObject{vtbl: &dragDataVtbl, refs: 1, providers: map[uint16]func() ([]byte, error){}, extra: map[uint16]stgMedium{}, clipboard: clipboard, concealed: concealed}
+	d := &dragDataObject{vtbl: &dragDataVtbl, refs: 1, extra: map[uint16]stgMedium{}, clipboard: clipboard, concealed: concealed}
 	setTransferProviders(d, data, session)
 	p := uintptr(unsafe.Pointer(d))
 	dragObjects[p] = d
@@ -449,12 +469,14 @@ func setTransferProviders(d *dragDataObject, data transfer.Data, session string)
 func (s *surface) SetDropFormats([]transfer.Format) {} // OLE enumerates the offered IDataObject.
 func (s *surface) StartDataDrag(r platform.DragRequest) {
 	dropOnce.Do(initDropTarget)
-	data := newDragData(r)
-	source := &oleDragSource{vtbl: &dragSourceVtbl, refs: 1}
+	s.runDataDrag(&r, newDragData(r), &oleDragSource{})
+}
+
+func (s *surface) runDataDrag(r *platform.DragRequest, data uintptr, source *oleDragSource) {
+	source.vtbl, source.refs = &dragSourceVtbl, 1
 	p := uintptr(unsafe.Pointer(source))
 	dragSources[p] = source
 	s.dragSource = source
-	defer func() { s.dragSource = nil; release(p); release(data) }()
 	if len(r.Preview) > 0 {
 		s.dragImage(r, data)
 	}
@@ -465,6 +487,7 @@ func (s *surface) StartDataDrag(r platform.DragRequest) {
 	end := screen{}.CursorPoint()
 	result := transfer.Result{Operation: transfer.Operation(effect) & (transfer.Copy | transfer.Move), Point: image.Point{X: end.X, Y: end.Y}}
 	if hr != dragDropDrop {
+		source.dropped = false
 		result.Operation = transfer.None
 		result.Canceled = hr == dragDropCancel || hr == sOK
 		result.Escaped = result.Canceled && source.escaped
@@ -475,6 +498,12 @@ func (s *surface) StartDataDrag(r platform.DragRequest) {
 	if err := dragObjects[data].err; err != nil {
 		result.Operation, result.Canceled, result.Escaped, result.Err = transfer.None, false, false, err
 	}
+	// Done can start another drag in a nested event loop.
+	if s.dragSource == source {
+		s.dragSource = nil
+	}
+	release(p)
+	release(data)
 	r.Done(result)
 }
 func (s *surface) CancelDataDrag() {
@@ -490,7 +519,7 @@ func dragHelper(iid *GUID) uintptr {
 	return helper
 }
 
-func (s *surface) dragImage(r platform.DragRequest, data uintptr) {
+func (s *surface) dragImage(r *platform.DragRequest, data uintptr) {
 	helper := dragHelper(&iidIDragSourceHelper)
 	if helper == 0 {
 		return

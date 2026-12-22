@@ -3084,6 +3084,14 @@ object or user data. Native reads copy bytes so application data outlives
 native handles. See [Clipboard and drag data](data-transfer.md) for API and
 format mappings.
 
+For promised files, `StartFileDrag` owns one `platform.FileStaging` per
+gesture. A successful `Done` leaves providers available for late requests.
+The last Windows data object reference or the last macOS delegate releases
+the offer. Cancellation also closes it to new writes. `OnRelease` waits for
+the gesture callback and all writers to return. On quit, the main thread
+joins staging and the Windows wakeup. It can leave a blocked writer behind
+so a writer waiting for the main thread cannot deadlock shutdown.
+
 Native UI's `Context.WriteClipboardThen` writes its text with `WriteData`
 and posts the error to the main thread for the next frame. A browser's
 clipboard answers later: the web backend's is a `platform.LaterClipboard`,
