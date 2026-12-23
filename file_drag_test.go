@@ -380,6 +380,74 @@ func TestFileDragReleaseAfterCanceledWriter(t *testing.T) {
 	p.Release()
 }
 
+func TestFileDragReleaseAfterConcurrentWriters(t *testing.T) {
+	w, _, surface := contentWindow(t, func() { ui.Text("files") })
+	offered := captureFileDrag(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	resume := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	started := make(chan struct{}, 2)
+	events := make(chan string, 4)
+	file := func(name string) transfer.FilePromise {
+		return transfer.FilePromise{Name: name, Write: func(ctx context.Context, dst io.Writer) error {
+			if _, err := io.WriteString(dst, "partial"); err != nil {
+				t.Error(err)
+			}
+			started <- struct{}{}
+			<-ctx.Done()
+			if name == "slow" {
+				<-resume // A blocked read can outlive cancellation.
+			}
+			events <- name
+			return ctx.Err()
+		}}
+	}
+	files := []transfer.FilePromise{file("fast"), file("slow")}
+	opts := FileDragOptions{OnRelease: func() { events <- "release" }}
+	if err := StartFileDrag(ctx, w, files, opts); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() { surface.FinishDataDrag(DragResult{Operation: transfer.Copy}) })
+	dir := t.TempDir()
+	results := make(chan error, 2)
+	for _, p := range offered() {
+		go func() {
+			err := p.WriteTo(filepath.Join(dir, p.Name))
+			p.Release()
+			results <- err
+		}()
+	}
+	for range files {
+		wait.For(t, "both writers to start", started)
+	}
+	cancel()
+	for range files {
+		if err := wait.For(t, "staging cancellation", results); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled write: %v", err)
+		}
+	}
+	if got := wait.For(t, "first writer to return", events); got != "fast" {
+		t.Fatalf("while the slow writer was blocked: got %q, want fast", got)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Errorf("canceled writes left %v, %v", entries, err)
+	}
+	// Let any release already queued on the main thread run before the slow writer returns.
+	onMain(unblock)
+	for _, want := range []string{"slow", "release"} {
+		if got := wait.For(t, want, events); got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	onMain(func() {
+		if len(events) != 0 {
+			t.Error("batch released more than once")
+		}
+	})
+}
+
 func TestFileDragReleaseBeforeStart(t *testing.T) {
 	w, _, _ := contentWindow(t, func() { ui.Text("files") })
 	captureFileDrag(t)
