@@ -65,7 +65,7 @@ func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc
 ```
 
 Finder on macOS and Explorer on Windows can copy one or more regular
-files. Leave `LocalOperations` unset. On other platforms, check
+files. On other platforms, check
 `errors.Is(err, errors.ErrUnsupported)` to offer a download button.
 
 Hovering and canceling before a drop leave the writers idle. Each
@@ -73,9 +73,11 @@ Hovering and canceling before a drop leave the writers idle. Each
 Different files can be requested concurrently. Use the two callbacks in
 `mygo.FileDragOptions` to manage the gesture and the download separately.
 
-- Set `DragOptions.Done` to update the UI when the gesture ends. A successful
+- Set `Done` to update the UI when the gesture ends. A successful
   drop can precede the first request for data. Report download errors from
-  `Write`, including errors that occur after `Done`.
+  `Write`, including errors that occur after `Done`. Explorer reads the
+  files during the drop. On Windows `Done` usually follows the downloads,
+  no other drag can start before it, and the folder window can wait for them.
 - Use `OnRelease` to free resources shared by the batch. It runs once on
   the main thread after `Done`, when no more writes can start and every
   `Write` has returned. The destination can skip files or request the same

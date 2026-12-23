@@ -7,10 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
-	"unsafe"
 
-	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/transfer"
@@ -112,26 +109,8 @@ func fulfillMacFilePromise(url id, file platform.FilePromise) error {
 	// NSFilePromiseReceiver already coordinates the write. A second
 	// coordinator can block until we call the completion handler.
 	path := objc.Send[string](url, sel("fileSystemRepresentation"))
-	return installMacFilePromise(path, file)
-}
-
-func installMacFilePromise(path string, file platform.FilePromise) error {
 	if !filepath.IsAbs(path) {
 		return os.ErrInvalid
 	}
-	staged, err := file.Stage(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	// Another file may have appeared while the writer was running.
-	const renameExcl = 0x4 // RENAME_EXCL
-	from, _ := syscall.BytePtrFromString(staged)
-	to, _ := syscall.BytePtrFromString(path)
-	rename := mustDlsym(purego.RTLD_DEFAULT, "renamex_np")
-	if r, _, errno := purego.SyscallN(rename, uintptr(unsafe.Pointer(from)), uintptr(unsafe.Pointer(to)), renameExcl); int32(r) != 0 {
-		os.Remove(staged)
-		// Darwin errno is a 32-bit int. The upper bits returned by purego can be nonzero.
-		return &os.LinkError{Op: "rename", Old: staged, New: path, Err: syscall.Errno(uint32(errno))}
-	}
-	return nil
+	return file.WriteTo(path)
 }

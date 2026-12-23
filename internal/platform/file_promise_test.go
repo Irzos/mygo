@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/internal/wait"
@@ -29,7 +30,8 @@ func TestStageFilePromise(t *testing.T) {
 				}
 				return tc.err
 			}}
-			path, err := staging.Promise(file).Stage(dir)
+			path := filepath.Join(dir, "remote.txt")
+			err := staging.Promise(file).WriteTo(path)
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("got %v, want %v", err, tc.err)
 			}
@@ -41,8 +43,6 @@ func TestStageFilePromise(t *testing.T) {
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
-			} else if path != "" {
-				t.Errorf("failed writer returned %q", path)
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
 				t.Errorf("files left: %v, %v", entries, err)
@@ -61,16 +61,16 @@ func TestStageFilePromiseCancellation(t *testing.T) {
 		cancel()
 		return err
 	}}
-	path, err := staging.Promise(file).Stage(dir)
-	if path != "" || !errors.Is(err, context.Canceled) {
-		t.Fatalf("writer returned success after cancellation: %q, %v", path, err)
+	err := staging.Promise(file).WriteTo(filepath.Join(dir, "partial"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("writer returned success after cancellation: %v", err)
 	}
 	staging.Stop()
 	file.Write = func(context.Context, io.Writer) error {
 		t.Error("writer ran after quit")
 		return nil
 	}
-	if _, err := staging.Promise(file).Stage(dir); !errors.Is(err, context.Canceled) {
+	if err := staging.Promise(file).WriteTo(filepath.Join(dir, "partial")); !errors.Is(err, context.Canceled) {
 		t.Errorf("late request after quit: %v", err)
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
@@ -140,5 +140,33 @@ func TestFileStagingStreamLifetime(t *testing.T) {
 				t.Fatalf("stream left behind: %v", err)
 			}
 		})
+	}
+}
+
+func TestFilePromiseWriteTo(t *testing.T) {
+	dir := t.TempDir()
+	plain, path := filepath.Join(dir, "plain"), filepath.Join(dir, "promised")
+	if err := os.WriteFile(plain, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	p := NewFileStaging(t.Context()).Promise(transfer.FilePromise{Name: "promised", Write: func(_ context.Context, w io.Writer) error {
+		_, err := io.WriteString(w, "payload")
+		return err
+	}})
+	if err := p.WriteTo(path); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Stat(path); err != nil || got.Mode() != want.Mode() {
+		t.Errorf("promised file %v, %v; want the mode of an ordinary file, %v", got, err, want.Mode())
+	}
+	if err := p.WriteTo(path); !errors.Is(err, os.ErrExist) {
+		t.Errorf("write over an existing file: %v", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "payload" {
+		t.Errorf("existing file changed to %q, %v", b, err)
 	}
 }

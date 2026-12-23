@@ -31,9 +31,8 @@ type FileStaging struct {
 	cancel    context.CancelFunc
 	mu        sync.Mutex
 	providers int
-	stages    int
 	writers   int
-	drained   chan struct{} // allocated only when quitting during staging
+	stages    sync.WaitGroup // Add only under mu, before ctx is canceled
 	notify    func()
 	streams   []string // backing files owned by this batch until COM release or quit
 }
@@ -46,10 +45,9 @@ func NewFileStaging(parent context.Context) *FileStaging {
 // Promise is called for the whole offer before handing it to the backend.
 func (s *FileStaging) Promise(p transfer.FilePromise) FilePromise {
 	s.providers++
-	var once sync.Once
 	return FilePromise{
 		Name: p.Name, Size: p.Size, batch: s, write: p.Write,
-		Release: func() { once.Do(s.releaseProvider) },
+		Release: sync.OnceFunc(s.releaseProvider),
 	}
 }
 
@@ -86,11 +84,8 @@ func (s *FileStaging) Finish(notify func()) {
 }
 
 func (s *FileStaging) checkRelease() {
-	if s.notify != nil && s.ctx.Err() != nil && s.stages == 0 && s.writers == 0 {
-		// Cancellation can precede the final native release.
-		if s.providers > 0 {
-			s.removeStreams()
-		}
+	if s.notify != nil && s.ctx.Err() != nil && s.writers == 0 {
+		s.removeStreams() // cancellation can precede the final native release
 		s.notify()
 		s.notify = nil
 	}
@@ -101,18 +96,13 @@ func (s *FileStaging) checkRelease() {
 func (s *FileStaging) Stop() {
 	s.mu.Lock()
 	s.cancel()
-	if s.stages != 0 {
-		if s.drained == nil {
-			s.drained = make(chan struct{})
-		}
-		s.mu.Unlock()
-		<-s.drained
-		s.mu.Lock()
-	}
+	s.mu.Unlock()
+	s.stages.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.removeStreams()
 	s.checkRelease()
 	s.notify = nil // the main loop is closing
-	s.mu.Unlock()
 }
 
 // The destination may still hold the data object at application shutdown.
@@ -134,29 +124,22 @@ func (p FilePromise) begin() error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	s.stages++
+	s.stages.Add(1)
 	return nil
 }
 
-func (s *FileStaging) endStage() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.stages--
-	if s.stages == 0 {
-		if s.drained != nil {
-			close(s.drained)
-		}
-		s.checkRelease()
-	}
-}
-
-// Stage writes to a private file. The caller owns the returned path.
-func (p FilePromise) Stage(dir string) (string, error) {
+// WriteTo creates the file at path, which must not exist, and removes it
+// again when the write fails or is canceled.
+func (p FilePromise) WriteTo(path string) error {
 	if err := p.begin(); err != nil {
-		return "", err
+		return err
 	}
-	defer p.batch.endStage()
-	return p.stage(dir, false)
+	defer p.batch.stages.Done()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		return err
+	}
+	return p.fill(f)
 }
 
 // StageForStream keeps the backing file until Windows releases the offer.
@@ -166,49 +149,56 @@ func (p FilePromise) StageForStream(complete func(string, error)) error {
 		return err
 	}
 	go func() {
-		defer p.batch.endStage()
-		complete(p.stage("", true))
+		defer p.batch.stages.Done()
+		complete(p.stage())
 	}()
 	return nil
 }
 
-func (p FilePromise) stage(dir string, stream bool) (string, error) {
-	ctx, cancel := context.WithCancel(p.batch.ctx)
-	defer cancel()
-	f, err := os.CreateTemp(dir, ".mygo-file-promise-")
+func (p FilePromise) stage() (string, error) {
+	f, err := os.CreateTemp("", ".mygo-file-promise-")
 	if err != nil {
 		return "", err
 	}
+	if err := p.fill(f); err != nil {
+		return "", err
+	}
+	// Closing the offer must see this path or cancel it before handoff.
+	s := p.batch
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return "", errors.Join(err, os.Remove(f.Name()))
+	}
+	s.streams = append(s.streams, f.Name())
+	return f.Name(), nil
+}
+
+// fill runs the writer and closes f. It returns on cancellation even if
+// the writer is stuck, and removes the file unless the write succeeded.
+func (p FilePromise) fill(f *os.File) error {
 	s := p.batch
 	s.mu.Lock()
 	s.writers++
 	s.mu.Unlock()
 	done := make(chan error, 1)
 	go func() {
-		err := writePromise(ctx, p.write, f)
+		err := writePromise(s.ctx, p.write, f)
 		s.mu.Lock()
 		s.writers--
 		s.checkRelease()
 		s.mu.Unlock()
 		done <- err
 	}()
+	var err error
 	select {
 	case err = <-done:
-	case <-ctx.Done():
+	case <-s.ctx.Done():
 	}
-	err = errors.Join(err, f.Close())
-	if stream {
-		// Closing the offer must see this path or cancel it before handoff.
-		s.mu.Lock()
-		defer s.mu.Unlock()
+	if err = errors.Join(err, f.Close(), s.ctx.Err()); err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
 	}
-	if err = errors.Join(err, ctx.Err()); err != nil {
-		return "", errors.Join(err, os.Remove(f.Name()))
-	}
-	if stream {
-		s.streams = append(s.streams, f.Name())
-	}
-	return f.Name(), nil
+	return nil
 }
 
 func writePromise(ctx context.Context, write func(context.Context, io.Writer) error, w io.Writer) (err error) {

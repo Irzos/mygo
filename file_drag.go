@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"unicode/utf8"
 
@@ -13,7 +14,11 @@ import (
 
 // FileDragOptions configures a drag of files generated on demand.
 type FileDragOptions struct {
-	DragOptions
+	// Preview and Hotspot are as in [DragOptions].
+	Preview image.Image
+	Hotspot image.Point
+	// Done runs once on the main thread when the gesture ends.
+	Done func(DragResult)
 	// OnRelease runs once on the main thread after Done, when no more
 	// writes can start and every Write has returned. The destination
 	// may have requested only some files. It is safe to free resources
@@ -24,8 +29,7 @@ type FileDragOptions struct {
 
 // StartFileDrag offers regular files to Finder or Explorer from the current
 // pointer gesture in a native UI window. It supports copying to other apps.
-// Leave LocalOperations unset. On other platforms the error matches
-// [errors.ErrUnsupported].
+// On other platforms the error matches [errors.ErrUnsupported].
 //
 // Like [Window.StartDataDrag], it is safe from any goroutine. An immediate
 // error starts no drag and skips both callbacks. Done reports the end of the
@@ -47,12 +51,6 @@ func StartFileDrag(ctx context.Context, w *Window, files []transfer.FilePromise,
 		if file.Write == nil {
 			return fmt.Errorf("mygo: promised file %q needs a writer", name)
 		}
-	}
-	if options.Operations != transfer.None && options.Operations != transfer.Copy {
-		return errors.New("mygo: promised file drags support only copy")
-	}
-	if options.LocalOperations != transfer.None {
-		return errors.New("mygo: promised file drags do not support local operations")
 	}
 	pix, width, height := dragImage(options.Preview)
 	return onMainValue(func() error {

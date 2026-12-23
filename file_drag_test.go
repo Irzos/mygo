@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestFileDragValidation(t *testing.T) {
 		opts.Done = func(DragResult) { t.Error("Done after immediate failure") }
 		opts.OnRelease = func() { t.Error("OnRelease after immediate failure") }
 		if err := StartFileDrag(t.Context(), w, files, opts); err == nil || errors.Is(err, errors.ErrUnsupported) {
-			t.Errorf("invalid offer %+v, operations %d/%d: %v", files, opts.Operations, opts.LocalOperations, err)
+			t.Errorf("invalid offer %+v: %v", files, err)
 		}
 	}
 	reject(nil, FileDragOptions{})
@@ -39,8 +40,6 @@ func TestFileDragValidation(t *testing.T) {
 	if err := StartFileDrag(ctx, w, files, FileDragOptions{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("already canceled: %v", err)
 	}
-	reject(files, FileDragOptions{Operations: transfer.Move})
-	reject(files, FileDragOptions{LocalOperations: transfer.Move})
 	if err := StartFileDrag(t.Context(), w, files, FileDragOptions{}); !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatalf("StartFileDrag on an unsupported surface: %v", err)
 	}
@@ -142,7 +141,8 @@ func TestFileDragLateRequest(t *testing.T) {
 	w.CancelDataDrag()
 	p := offered()[0]
 	defer p.Release()
-	path, err := p.Stage(t.TempDir())
+	path := filepath.Join(t.TempDir(), p.Name)
+	err := p.WriteTo(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestFileDragRelease(t *testing.T) {
 	p[0].Release()
 	p[0].Release()
 	onMain(func() { surface.FinishDataDrag(DragResult{Operation: transfer.Copy}) })
-	if _, err := p[1].Stage(t.TempDir()); !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err := p[1].WriteTo(filepath.Join(t.TempDir(), "f")); !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("late request: %v", err)
 	}
 	onMain(func() {
@@ -196,7 +196,7 @@ func TestFileDragRelease(t *testing.T) {
 	p[1].Release()
 	wait.For(t, "batch release", release)
 	p[1].Release()
-	if _, err := p[1].Stage(t.TempDir()); !errors.Is(err, context.Canceled) {
+	if err := p[1].WriteTo(filepath.Join(t.TempDir(), "f")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("request after release: %v", err)
 	}
 	onMain(func() {
@@ -235,7 +235,7 @@ func TestFileDragIndependentBatches(t *testing.T) {
 	if id := wait.For(t, "second batch", released); id != 2 {
 		t.Fatalf("released batch %d", id)
 	}
-	if _, err := first.Stage(t.TempDir()); err != nil {
+	if err := first.WriteTo(filepath.Join(t.TempDir(), "f")); err != nil {
 		t.Fatal(err)
 	}
 	first.Release()
@@ -268,7 +268,7 @@ func TestFileDragReleaseAfterCanceledWriter(t *testing.T) {
 	p := offered()[0]
 	dir := t.TempDir()
 	result := make(chan error, 1)
-	go func() { _, err := p.Stage(dir); result <- err }()
+	go func() { err := p.WriteTo(filepath.Join(dir, "f")); result <- err }()
 	wait.For(t, "writer start", started)
 	cancel()
 	if err := wait.For(t, "staging cancellation", result); !errors.Is(err, context.Canceled) {
@@ -332,7 +332,7 @@ func TestFileDragCancelDuringWrite(t *testing.T) {
 			p := offered()[0]
 			done := make(chan error, 1)
 			go func() {
-				_, err := p.Stage(dir)
+				err := p.WriteTo(filepath.Join(dir, "f"))
 				done <- err
 			}()
 			writer := wait.For(t, "the first bytes", started)
@@ -350,7 +350,7 @@ func TestFileDragCancelDuringWrite(t *testing.T) {
 			if err := wait.For(t, "canceled write", done); !errors.Is(err, context.Canceled) || writer.Err() != context.Canceled {
 				t.Fatalf("staging error %v, writer context %v", err, writer.Err())
 			}
-			if _, err := p.Stage(dir); !errors.Is(err, context.Canceled) {
+			if err := p.WriteTo(filepath.Join(dir, "f")); !errors.Is(err, context.Canceled) {
 				t.Fatalf("late request after cancellation: %v", err)
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
@@ -379,7 +379,7 @@ func quitDuringFileDrag(dir string) {
 		return func(r platform.DragRequest, files []platform.FilePromise) {
 			r.Done(DragResult{Operation: transfer.Copy})
 			go func() {
-				if _, err := files[0].Stage(dir); !errors.Is(err, context.Canceled) {
+				if err := files[0].WriteTo(filepath.Join(dir, "f")); !errors.Is(err, context.Canceled) {
 					panic("expected a canceled write")
 				}
 			}()

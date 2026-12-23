@@ -41,13 +41,13 @@ func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc
 }
 ```
 
-macOS 的 Finder 和 Windows 的资源管理器可以接收一个或多个普通文件，操作为复制。请将 `LocalOperations` 留空。其他平台可以用 `errors.Is(err, errors.ErrUnsupported)` 判断是否需要显示下载按钮。
+macOS 的 Finder 和 Windows 的资源管理器可以接收一个或多个普通文件，操作为复制。其他平台可以用 `errors.Is(err, errors.ErrUnsupported)` 判断是否需要显示下载按钮。
 
 悬停或在放下前取消时不会调用 `Write`。接收方请求文件内容时，MyGo 才会在后台调用 `Write`。不同文件可以并发写入。
 
 `mygo.FileDragOptions` 提供两个回调。
 
-- 在 `DragOptions.Done` 中更新拖拽界面。手势成功结束后，接收方仍可能首次请求文件。下载错误应在 `Write` 中处理。
+- 在 `Done` 中更新拖拽界面。手势成功结束后，接收方仍可能首次请求文件。下载错误应在 `Write` 中处理。资源管理器在放下过程中读取文件，因此 Windows 上的 `Done` 通常在下载完成后才执行，在此之前不能开始新的拖拽，目标文件夹窗口也可能一直等待。
 - 在 `OnRelease` 中释放整批文件共用的资源。它在 `Done` 返回后于主线程执行一次。此时不会再启动写入，所有已启动的 `Write` 都已返回。接收方可能跳过部分文件，也可能重复请求同一文件。这个通知只报告源端工作结束，目标端是否保存成功由接收方决定。
 
 如果启动时直接返回错误，两个回调都不会执行。示例在启动出错时和 `OnRelease` 中调用 `cancel`。将返回的 `cancel` 保存在下载任务中，放下后也能用它提前取消整批下载。`win.CancelDataDrag()` 只取消当前手势及其写入。

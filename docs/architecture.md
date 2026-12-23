@@ -3087,7 +3087,9 @@ format mappings.
 For promised files, `StartFileDrag` owns one `platform.FileStaging` per
 gesture. A successful `Done` leaves providers available for late requests.
 The last Windows data object reference or the last macOS delegate releases
-the offer. Cancellation also closes it to new writes. `OnRelease` waits for
+the offer. On macOS a write creates the file under its final name, without
+replacing another, and removes it on failure. Windows streams a temporary
+file. Cancellation also closes the offer to new writes. `OnRelease` waits for
 the gesture callback and all writers to return. On quit, the main thread
 joins staging and the Windows wakeup. It can leave a blocked writer behind
 so a writer waiting for the main thread cannot deadlock shutdown.
