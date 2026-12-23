@@ -14,6 +14,8 @@ import (
 	"github.com/egoist/mygo/transfer"
 )
 
+const smSwapButton = 23 // SM_SWAPBUTTON
+
 // FILEDESCRIPTORW
 type fileDescriptor struct {
 	Flags      uint32
@@ -51,7 +53,7 @@ func FileDragStarter(target platform.Surface) platform.FileDrag {
 }
 
 func (s *surface) startFileDrag(r platform.DragRequest, files []platform.FilePromise) {
-	if keys, _, _ := procGetAsyncKeyState.Call(1); keys&0x8000 == 0 { // VK_LBUTTON
+	if !primaryButtonDown() {
 		r.Done(transfer.Result{Canceled: true})
 		return
 	}
@@ -62,6 +64,17 @@ func (s *surface) startFileDrag(r platform.DragRequest, files []platform.FilePro
 		return
 	}
 	s.runDataDrag(r, data, source)
+}
+
+// primaryButtonDown asks for the physical button that acts as the left one,
+// as GetAsyncKeyState ignores that the user swapped them.
+func primaryButtonDown() bool {
+	button := uintptr(1) // VK_LBUTTON
+	if swapped, _, _ := procGetSystemMetrics.Call(smSwapButton); swapped != 0 {
+		button = 2 // VK_RBUTTON
+	}
+	keys, _, _ := procGetAsyncKeyState.Call(button)
+	return keys&0x8000 != 0
 }
 
 func newFileDragData(r platform.DragRequest, source *oleDragSource, files []platform.FilePromise, wake func()) (uintptr, error) {

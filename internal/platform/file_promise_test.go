@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/internal/wait"
@@ -169,4 +170,88 @@ func TestFilePromiseWriteTo(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != "payload" {
 		t.Errorf("existing file changed to %q, %v", b, err)
 	}
+}
+
+func TestFilePromiseKeepsReplacement(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not move an open file")
+	}
+	failed := errors.New("download interrupted")
+	for _, end := range []string{"error", "cancel"} {
+		t.Run(end, func(t *testing.T) {
+			dir := t.TempDir()
+			path, moved := filepath.Join(dir, "report.csv"), filepath.Join(dir, "partial.csv")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := failed
+			p := NewFileStaging(ctx).Promise(transfer.FilePromise{Name: "report.csv", Write: func(_ context.Context, w io.Writer) error {
+				_, err := io.WriteString(w, "part")
+				if err := errors.Join(err, os.Rename(path, moved), os.WriteFile(path, []byte("important"), 0o666)); err != nil {
+					t.Error(err)
+				}
+				if end == "cancel" {
+					want = context.Canceled
+					cancel()
+					return nil
+				}
+				return failed
+			}})
+			if err := p.WriteTo(path); !errors.Is(err, want) {
+				t.Errorf("got %v, want %v", err, want)
+			}
+			for name, want := range map[string]string{path: "important", moved: "part"} {
+				if b, err := os.ReadFile(name); err != nil || string(b) != want {
+					t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+				}
+			}
+		})
+	}
+}
+
+// The notification unregisters Stop, so it must follow the cleanup and the
+// wakeup that Stop would wait for.
+func TestFileStagingNotifiesAfterCleanup(t *testing.T) {
+	write := func(cancel func()) transfer.FilePromise {
+		return transfer.FilePromise{Name: "f", Write: func(ctx context.Context, w io.Writer) error {
+			cancel()
+			return ctx.Err()
+		}}
+	}
+	t.Run("file", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		s, path := NewFileStaging(ctx), filepath.Join(t.TempDir(), "f")
+		p := s.Promise(write(cancel))
+		defer p.Release()
+		left := make(chan error, 1)
+		s.Finish(func() { _, err := os.Lstat(path); left <- err })
+		if err := p.WriteTo(path); !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		if err := wait.For(t, "the notification", left); !os.IsNotExist(err) {
+			t.Errorf("notified before the partial file was removed: %v", err)
+		}
+	})
+	t.Run("wakeup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		s := NewFileStaging(ctx)
+		p := s.Promise(write(cancel))
+		defer p.Release()
+		notified, resume := make(chan struct{}), make(chan struct{})
+		staged := make(chan struct{})
+		s.Finish(func() { close(notified) })
+		if err := p.StageForStream(func(string, error) { close(staged); <-resume }); err != nil {
+			t.Fatal(err)
+		}
+		wait.For(t, "the wakeup", staged)
+		s.mu.Lock() // the writer has returned or will call checkRelease next
+		s.checkRelease()
+		s.mu.Unlock()
+		select {
+		case <-notified:
+			t.Error("notified during the wakeup")
+		default:
+		}
+		close(resume)
+		wait.For(t, "the notification", notified)
+	})
 }

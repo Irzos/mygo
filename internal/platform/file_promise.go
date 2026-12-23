@@ -32,14 +32,17 @@ type FileStaging struct {
 	mu        sync.Mutex
 	providers int
 	writers   int
-	stages    sync.WaitGroup // Add only under mu, before ctx is canceled
+	stages    int
+	staged    sync.Cond // signals on mu that stages fell to zero
 	notify    func()
 	streams   []string // backing files owned by this batch until COM release or quit
 }
 
 func NewFileStaging(parent context.Context) *FileStaging {
 	ctx, cancel := context.WithCancel(parent)
-	return &FileStaging{ctx: ctx, cancel: cancel}
+	s := &FileStaging{ctx: ctx, cancel: cancel}
+	s.staged.L = &s.mu
+	return s
 }
 
 // Promise is called for the whole offer before handing it to the backend.
@@ -83,8 +86,10 @@ func (s *FileStaging) Finish(notify func()) {
 	s.checkRelease()
 }
 
+// checkRelease waits for the stages too: the notification unregisters Stop,
+// which must be able to join their cleanup until it is done.
 func (s *FileStaging) checkRelease() {
-	if s.notify != nil && s.ctx.Err() != nil && s.writers == 0 {
+	if s.notify != nil && s.ctx.Err() != nil && s.stages == 0 && s.writers == 0 {
 		s.removeStreams() // cancellation can precede the final native release
 		s.notify()
 		s.notify = nil
@@ -95,11 +100,11 @@ func (s *FileStaging) checkRelease() {
 // provider stuck in a read or waiting for the main thread.
 func (s *FileStaging) Stop() {
 	s.mu.Lock()
-	s.cancel()
-	s.mu.Unlock()
-	s.stages.Wait()
-	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cancel()
+	for s.stages > 0 {
+		s.staged.Wait()
+	}
 	s.removeStreams()
 	s.checkRelease()
 	s.notify = nil // the main loop is closing
@@ -124,17 +129,27 @@ func (p FilePromise) begin() error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	s.stages.Add(1)
+	s.stages++
 	return nil
 }
 
+func (s *FileStaging) endStage() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stages--
+	if s.stages == 0 {
+		s.staged.Broadcast()
+		s.checkRelease()
+	}
+}
+
 // WriteTo creates the file at path, which must not exist, and removes it
-// again when the write fails or is canceled.
+// again when the write fails or is canceled, unless the user moved it.
 func (p FilePromise) WriteTo(path string) error {
 	if err := p.begin(); err != nil {
 		return err
 	}
-	defer p.batch.stages.Done()
+	defer p.batch.endStage()
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
 	if err != nil {
 		return err
@@ -149,7 +164,7 @@ func (p FilePromise) StageForStream(complete func(string, error)) error {
 		return err
 	}
 	go func() {
-		defer p.batch.stages.Done()
+		defer p.batch.endStage()
 		complete(p.stage())
 	}()
 	return nil
@@ -195,10 +210,23 @@ func (p FilePromise) fill(f *os.File) error {
 	case err = <-done:
 	case <-s.ctx.Done():
 	}
-	if err = errors.Join(err, f.Close(), s.ctx.Err()); err != nil {
-		return errors.Join(err, os.Remove(f.Name()))
+	// Compare while f is open, before its file ID can be used again.
+	ours := isFileAt(f, f.Name())
+	if err = errors.Join(err, f.Close(), s.ctx.Err()); err != nil && ours {
+		err = errors.Join(err, os.Remove(f.Name()))
 	}
-	return nil
+	return err
+}
+
+// isFileAt reports whether path still names f. The user can move a file
+// while it downloads and save another one in its place.
+func isFileAt(f *os.File, path string) bool {
+	written, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	current, err := os.Lstat(path)
+	return err == nil && os.SameFile(written, current)
 }
 
 func writePromise(ctx context.Context, write func(context.Context, io.Writer) error, w io.Writer) (err error) {
