@@ -8,14 +8,35 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/transfer"
 )
 
-type stagedFilePromise struct {
+// FILEDESCRIPTORW
+type fileDescriptor struct {
+	Flags      uint32
+	_          [32]byte // class, icon size and position
+	Attributes uint32
+	_          [24]byte // times
+	SizeHigh   uint32
+	SizeLow    uint32
+	Name       [260]uint16
+}
+
+// fileOffer renders FileContents, a stream for each promised file. The
+// other formats of a file drag are plain bytes, with ordinary providers.
+type fileOffer struct {
+	data       uintptr // the dragDataObject
+	files      []offeredFile
+	source     *oleDragSource
+	wake       func()
+	openStream *syscall.LazyProc
+}
+
+type offeredFile struct {
+	platform.FilePromise
 	ready chan struct{}
 	path  string
 	err   error
@@ -40,7 +61,7 @@ func (s *surface) startFileDrag(r platform.DragRequest, files []platform.FilePro
 		r.Done(transfer.Result{Err: err})
 		return
 	}
-	s.runDataDrag(&r, data, source)
+	s.runDataDrag(r, data, source)
 }
 
 func newFileDragData(r platform.DragRequest, source *oleDragSource, files []platform.FilePromise, wake func()) (uintptr, error) {
@@ -61,81 +82,61 @@ func newFileDragData(r platform.DragRequest, source *oleDragSource, files []plat
 	dropOnce.Do(initDropTarget)
 	data := newDragData(r)
 	d := dragObjects[data]
-	d.fileFormats = []formatEtc{
-		nativeFormat(groupFormat),
-		{Format: contentsFormat, Aspect: dvaspectContent, Index: -1, Tymed: tymedStream},
-		nativeFormat(loopFormat),
+	d.formats = []uint16{groupFormat, loopFormat}
+	d.providers[groupFormat] = func() ([]byte, error) { return descriptors, nil }
+	d.providers[loopFormat] = func() ([]byte, error) {
+		if source.dropped {
+			return make([]byte, 4), nil
+		}
+		return []byte{1, 0, 0, 0}, nil
 	}
-
-	staged := make([]stagedFilePromise, len(files))
+	offer := &fileOffer{data: data, source: source, wake: wake, openStream: openStream}
+	for _, file := range files {
+		offer.files = append(offer.files, offeredFile{FilePromise: file})
+	}
+	d.contents = formatEtc{Format: contentsFormat, Aspect: dvaspectContent, Index: -1, Tymed: tymedStream}
+	d.fileData = offer.getData
 	d.onRelease = func() {
 		for _, file := range files {
 			file.Release()
 		}
 	}
-	// QueryGetData passes a nil medium. It can ask about FileContents
-	// as a whole (-1) or a particular file, without running its writer.
-	d.fileData = func(f formatEtc, m *stgMedium) (uintptr, bool) {
-		switch f.Format {
-		case contentsFormat:
-			if f.Tymed&tymedStream == 0 || f.Index < -1 || int(f.Index) >= len(files) {
-				return dvFormatEtc, true
-			}
-		case groupFormat, loopFormat:
-			if f.Tymed&tymedHGlobal == 0 || f.Index != -1 {
-				return dvFormatEtc, true
-			}
-		default:
-			return 0, false
-		}
-		if f.Device != 0 || f.Aspect != dvaspectContent {
-			return dvFormatEtc, true
-		}
-		if m == nil {
-			return sOK, true
-		}
-		if f.Format == contentsFormat {
-			// Some targets try to read the stream while hovering.
-			if !source.dropped || source.canceled || f.Index == -1 {
-				return dvFormatEtc, true
-			}
-			file := &staged[f.Index]
-			if !file.stage(files[f.Index], source, wake) || files[f.Index].Canceled() {
-				return eFail, true
-			}
-			if file.err != nil {
-				d.err = file.err
-				return eFail, true
-			}
-			if err := openFilePromiseStream(openStream, data, file.path, m); err != nil {
-				d.err = err
-				return eFail, true
-			}
-			return sOK, true
-		}
-		b := descriptors
-		if f.Format == loopFormat {
-			b = make([]byte, 4)
-			if !source.dropped {
-				b[0] = 1
-			}
-		}
-		h := dataGlobal(b)
-		if h == 0 {
-			return eFail, true
-		}
-		*m = stgMedium{Tymed: tymedHGlobal, Handle: h}
-		return sOK, true
-	}
 	return data, nil
+}
+
+func (o *fileOffer) getData(f formatEtc, m *stgMedium) uintptr {
+	if f.Device != 0 || f.Aspect != dvaspectContent || f.Tymed&tymedStream == 0 ||
+		f.Index < -1 || int(f.Index) >= len(o.files) {
+		return dvFormatEtc
+	}
+	if m == nil { // about the contents as a whole (-1) or a file's
+		return sOK
+	}
+	// Some targets try to read the stream while hovering.
+	if f.Index == -1 || !o.source.dropped || o.source.canceled {
+		return dvFormatEtc
+	}
+	file := &o.files[f.Index]
+	if !file.stage(o.source, o.wake) || file.Canceled() {
+		return eFail
+	}
+	err := file.err
+	if err == nil {
+		err = openFilePromiseStream(o.openStream, o.data, file.path, m)
+	}
+	if err != nil {
+		dragObjects[o.data].err = err
+		return eFail
+	}
+	return sOK
 }
 
 // Explorer can ask for the same file again, even from the nested message
 // loop. Share one write and open an independent stream for each request.
-func (file *stagedFilePromise) stage(p platform.FilePromise, source *oleDragSource, wake func()) bool {
+func (file *offeredFile) stage(source *oleDragSource, wake func()) bool {
 	if file.ready == nil {
 		file.ready = make(chan struct{})
-		if err := p.StageForStream(func(path string, err error) {
+		if err := file.StageForStream(func(path string, err error) {
 			file.path, file.err = path, err
 			close(file.ready)
 			wake()
@@ -181,34 +182,36 @@ func openFilePromiseStream(openStream *syscall.LazyProc, data uintptr, path stri
 	return nil
 }
 
+// filePromiseDescriptors encodes a FILEGROUPDESCRIPTORW.
 func filePromiseDescriptors(files []platform.FilePromise) ([]byte, error) {
-	const descriptorSize = 592 // FILEDESCRIPTORW
-	b := make([]byte, 4+len(files)*descriptorSize)
-	binary.LittleEndian.PutUint32(b, uint32(len(files)))
-	for i, file := range files {
-		name := utf16.Encode([]rune(file.Name))
-		// IsLocal follows the host's rules for names like NUL.txt. Check
-		// the stem too so a drag offers the same names on every Windows version.
-		stem, _, _ := strings.Cut(file.Name, ".")
-		stem = strings.TrimRight(stem, " ")
-		if !filepath.IsLocal(file.Name) || (stem != "" && !filepath.IsLocal(stem)) ||
-			len(name) >= 260 || strings.ContainsAny(file.Name, "/\\:*?\"<>|") ||
-			strings.ContainsFunc(file.Name, func(r rune) bool { return r < 32 }) ||
-			strings.TrimRight(file.Name, ". ") != file.Name {
+	b := binary.LittleEndian.AppendUint32(nil, uint32(len(files)))
+	for _, file := range files {
+		d := fileDescriptor{
+			Flags:      0x80000004, // FD_UNICODE | FD_ATTRIBUTES
+			Attributes: 0x80,       // FILE_ATTRIBUTE_NORMAL
+		}
+		name := utf16z(file.Name)
+		if !validFileName(file.Name) || len(name) > len(d.Name) {
 			return nil, fmt.Errorf("mygo: invalid Windows promised filename %q", file.Name)
 		}
-		record := b[4+i*descriptorSize:]
-		flags := uint32(0x80000004) // FD_UNICODE | FD_ATTRIBUTES
+		copy(d.Name[:], name)
 		if file.Size > 0 {
-			flags |= 0x40 // FD_FILESIZE
-			binary.LittleEndian.PutUint32(record[64:], uint32(file.Size>>32))
-			binary.LittleEndian.PutUint32(record[68:], uint32(file.Size))
+			d.Flags |= 0x40 // FD_FILESIZE
+			d.SizeHigh, d.SizeLow = uint32(file.Size>>32), uint32(file.Size)
 		}
-		binary.LittleEndian.PutUint32(record, flags)
-		binary.LittleEndian.PutUint32(record[36:], 0x80) // FILE_ATTRIBUTE_NORMAL
-		for n, c := range name {
-			binary.LittleEndian.PutUint16(record[72+2*n:], c)
-		}
+		b = append(b, unsafe.Slice((*byte)(unsafe.Pointer(&d)), unsafe.Sizeof(d))...)
 	}
 	return b, nil
+}
+
+// validFileName reports whether every Windows version can create name.
+// IsLocal follows the host's rules for names like NUL.txt, so check the
+// stem too.
+func validFileName(name string) bool {
+	stem, _, _ := strings.Cut(name, ".")
+	stem = strings.TrimRight(stem, " ")
+	return filepath.IsLocal(name) && (stem == "" || filepath.IsLocal(stem)) &&
+		!strings.ContainsAny(name, "/\\:*?\"<>|") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return r < 32 }) &&
+		strings.TrimRight(name, ". ") == name
 }

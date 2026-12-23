@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"unsafe"
@@ -96,9 +97,16 @@ func TestFilePromiseRendersOnlyAfterRelease(t *testing.T) {
 		t.Fatal(hresultError("EnumFormatEtc", hr))
 	}
 	defer release(enum)
-	var offered formatEtc
-	if comCall(enum, 3, 1, uintptr(unsafe.Pointer(&offered)), 0) != sOK || offered != f {
-		t.Fatalf("first format = %+v, want %+v", offered, f)
+	var offered []formatEtc
+	for {
+		var f formatEtc
+		if comCall(enum, 3, 1, uintptr(unsafe.Pointer(&f)), 0) != sOK {
+			break
+		}
+		offered = append(offered, f)
+	}
+	if !slices.ContainsFunc(offered, func(o formatEtc) bool { return o.Format == f.Format && o.Tymed&tymedHGlobal != 0 }) {
+		t.Fatalf("no file descriptors in %+v", offered)
 	}
 	var medium stgMedium
 	if hr := query(&f, &medium); hr != sOK {
@@ -107,8 +115,8 @@ func TestFilePromiseRendersOnlyAfterRelease(t *testing.T) {
 	procReleaseStgMedium.Call(uintptr(unsafe.Pointer(&medium)))
 
 	f = formatEtc{Format: uint16(registerClipboardFormat("FileContents")), Aspect: dvaspectContent, Index: -1, Tymed: tymedStream}
-	if comCall(enum, 3, 1, uintptr(unsafe.Pointer(&offered)), 0) != sOK || offered != f {
-		t.Fatalf("stream format = %+v, want %+v", offered, f)
+	if !slices.Contains(offered, f) {
+		t.Fatalf("no stream format %+v in %+v", f, offered)
 	}
 	for _, index := range []int32{-2, -1, 0, 1, 100} {
 		f.Index = index
