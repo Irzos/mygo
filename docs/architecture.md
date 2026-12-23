@@ -3084,6 +3084,24 @@ object or user data. Native reads copy bytes so application data outlives
 native handles. See [Clipboard and drag data](data-transfer.md) for API and
 format mappings.
 
+For promised files, `StartFileDrag` owns one `platform.FileStaging` per
+gesture. A successful `Done` leaves providers available for late requests.
+The last Windows data object reference or the last macOS delegate releases
+the offer. Before starting the native drag, the window sends `PointerCancel`
+because the system can take the button release.
+
+On macOS, the delegate copies the URL's path before starting a goroutine.
+Only the reply needs an autorelease pool on that goroutine. The writer
+saves to a private directory on the destination volume, then a hard link
+publishes the completed file without replacing an existing name. On
+volumes without hard links, such as exFAT, an exclusive copy does this
+in two steps. Cleanup never unlinks the public name, even if the copy
+fails. Windows streams a temporary file. Cancellation closes the offer to
+new writes. `OnRelease` waits for the gesture callback, all writers to
+return and staging cleanup. On quit, the main thread
+joins staging and the Windows wakeup. It can leave a blocked writer behind
+so a writer waiting for the main thread cannot deadlock shutdown.
+
 Native UI's `Context.WriteClipboardThen` writes its text with `WriteData`
 and posts the error to the main thread for the next frame. A browser's
 clipboard answers later: the web backend's is a `platform.LaterClipboard`,

@@ -50,3 +50,5 @@ func supportsSessionProxy() bool {
 var openProxyStore = darwin.NewProxyDataStore
 
 var launchExecutable = darwin.LaunchExecutable
+
+var fileDragStarter = darwin.FileDragStarter
