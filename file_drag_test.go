@@ -178,6 +178,51 @@ func TestFileDragContext(t *testing.T) {
 	}
 }
 
+func TestFileDragRetryAfterCancel(t *testing.T) {
+	w, _, surface := contentWindow(t, func() { ui.Text("files") })
+	offered := captureFileDrag(t)
+	released := make(chan int, 2)
+	start := func(id int) platform.FilePromise {
+		t.Helper()
+		file := transfer.FilePromise{Name: "report.csv", Write: func(_ context.Context, dst io.Writer) error {
+			if id == 1 {
+				t.Error("writer ran for the canceled drag")
+			}
+			_, err := io.WriteString(dst, "second drag")
+			return err
+		}}
+		opts := FileDragOptions{OnRelease: func() { released <- id }}
+		if err := StartFileDrag(t.Context(), w, []transfer.FilePromise{file}, opts); err != nil {
+			t.Fatal(err)
+		}
+		return offered()[0]
+	}
+
+	first := start(1)
+	onMain(func() { surface.FinishDataDrag(DragResult{Canceled: true, Escaped: true}) })
+	// The system can still hold the canceled offer when the user retries.
+	second := start(2)
+	path := filepath.Join(t.TempDir(), second.Name)
+	if err := first.WriteTo(path); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late request for canceled drag: %v", err)
+	}
+	first.Release()
+	if id := wait.For(t, "canceled drag release", released); id != 1 {
+		t.Fatalf("released batch %d, want 1", id)
+	}
+	onMain(func() { surface.FinishDataDrag(DragResult{Operation: transfer.Copy}) })
+	if err := second.WriteTo(path); err != nil {
+		t.Fatal(err)
+	}
+	second.Release()
+	if id := wait.For(t, "second drag release", released); id != 2 {
+		t.Fatalf("released batch %d, want 2", id)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "second drag" {
+		t.Fatalf("second drag wrote %q, %v", b, err)
+	}
+}
+
 func TestFileDragLateRequest(t *testing.T) {
 	w, _, surface := contentWindow(t, func() { ui.Text("files") })
 	offered := captureFileDrag(t)
