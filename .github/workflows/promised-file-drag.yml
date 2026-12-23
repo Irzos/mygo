@@ -1,0 +1,57 @@
+name: Promised file drag
+
+on:
+  push:
+    branches: [feature/promised-file-drag-v6]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: promised-file-drag-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.repository == 'Irzos/mygo'
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS AppKit
+            os: macos-latest
+            backend: darwin
+          - name: Windows Shell
+            os: windows-latest
+            backend: windows
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Native file promises and receiver
+        env:
+          MYGO_E2E: "1"
+        run: go test -v -count=1 -timeout=5m -run 'FilePromise|SwappedButtons' ./internal/${{ matrix.backend }}
+      - name: Drag lifecycle, cancellation and staging
+        if: ${{ !cancelled() }}
+        run: go test -v -count=1 -timeout=5m -run 'FileDrag|FilePromise|FileStaging' . ./internal/platform
+      - name: Write to an exFAT volume
+        if: ${{ !cancelled() && matrix.backend == 'darwin' }}
+        run: |
+          go test -c -o "$RUNNER_TEMP/darwin.test" ./internal/darwin
+          go test -c -o "$RUNNER_TEMP/platform.test" ./internal/platform
+          hdiutil create -size 64m -fs ExFAT -volname PROMISE "$RUNNER_TEMP/promise.dmg"
+          hdiutil attach "$RUNNER_TEMP/promise.dmg"
+          mount | grep PROMISE
+          export TMPDIR=/Volumes/PROMISE
+          "$RUNNER_TEMP/darwin.test" -test.v -test.run FilePromise
+          "$RUNNER_TEMP/platform.test" -test.v -test.run 'FilePromise|FileStaging'
