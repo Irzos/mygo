@@ -110,6 +110,9 @@ export interface Config {
    */
   frontendDist?: string;
 
+  /** Compress embedded frontend assets in builds. Defaults to false. */
+  frontendCompression?: boolean;
+
   /**
    * Files and directories copied into the app of every platform under their
    * base names, next to the contents of the project's resources directory,

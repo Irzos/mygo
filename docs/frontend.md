@@ -35,6 +35,14 @@ export default defineConfig({
 });
 ```
 
+Set `frontendCompression: true` to reduce executable size for frontends
+with many text assets, such as SVGs. The build deduplicates identical files
+and compresses them in independent 256 KiB blocks. A larger file occupies a
+block of its own. The app reads the index at startup and inflates blocks on
+demand, retaining up to four ordinary blocks. This trades some CPU time for
+a smaller binary. The default is off. This option leaves `frontendDist`
+and development builds unchanged.
+
 Without `devUrl`, `mygo dev` serves `frontendDist` from disk instead. Paths
 without a file extension that match no file serve `index.html`, so
 client-side routers work.

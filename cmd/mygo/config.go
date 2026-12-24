@@ -86,6 +86,9 @@ type Config struct {
 	// embeds it into the app, which serves it at mygo://localhost/. During
 	// `mygo dev` without DevURL, it is served from disk.
 	FrontendDist string `json:"frontendDist"`
+	// FrontendCompression packs the embedded frontend in independently
+	// compressed blocks. Development still serves the original files.
+	FrontendCompression bool `json:"frontendCompression"`
 
 	// Resources lists extra files and directories to ship with the app of
 	// every platform. Each is copied under its base name into the app's
