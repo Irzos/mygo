@@ -47,13 +47,15 @@ var (
 
 	fnGridRefHyperlinkURI, fnGridRefGraphemes, fnGridRefCell, fnGridRefRow, fnRowData, fnTypeJSON, fnFormatterFormatAlloc, fnFormatterFree uintptr
 
+	fnTrackedGridRefSnapshot, fnTrackedGridRefFree uintptr
+
 	fnSearchNew, fnSearchFree, fnSearchSet, fnSearchGet, fnSearchFeed, fnSearchTick, fnPointFromGridRef uintptr
 
 	fnKittyGet, fnKittyImage, fnKittyImageGet, fnPlacementIteratorNew, fnPlacementIteratorFree,
 	fnPlacementNext, fnPlacementGet, fnPlacementRenderInfo, fnSysSet, fnAlloc uintptr
 
 	// Bound with registerFunc below: they take structs or floats.
-	fnTerminalScrollViewport, fnTerminalGridRef, fnMouseEventSetPosition, fnSelectionFormatAlloc, fnFormatterTerminalNew uintptr
+	fnTerminalScrollViewport, fnTerminalGridRef, fnTerminalGridRefTrack, fnMouseEventSetPosition, fnSelectionFormatAlloc, fnFormatterTerminalNew uintptr
 )
 
 // Functions taking structs or floats by value, which purego passes as the
@@ -61,6 +63,7 @@ var (
 var (
 	terminalScrollViewport func(t uintptr, v scrollViewport)
 	terminalGridRef        func(t uintptr, p point, out *GridRef) int32
+	terminalGridRefTrack   func(t uintptr, p point, out *uintptr) int32
 	mouseEventSetPosition  func(ev uintptr, pos mousePosition)
 	selectionFormatAlloc   func(t uintptr, alloc uintptr, opts selectionFormatOptions, out *uintptr, n *uintptr) int32
 	formatterTerminalNew   func(alloc uintptr, out *uintptr, t uintptr, opts formatterOptions) int32
@@ -81,6 +84,9 @@ var symbols = []struct {
 	{"ghostty_terminal_compression_activity", &fnTerminalCompressionActivity},
 	{"ghostty_terminal_scroll_viewport", &fnTerminalScrollViewport},
 	{"ghostty_terminal_grid_ref", &fnTerminalGridRef},
+	{"ghostty_terminal_grid_ref_track", &fnTerminalGridRefTrack},
+	{"ghostty_tracked_grid_ref_snapshot", &fnTrackedGridRefSnapshot},
+	{"ghostty_tracked_grid_ref_free", &fnTrackedGridRefFree},
 	{"ghostty_render_state_new", &fnRenderStateNew},
 	{"ghostty_render_state_free", &fnRenderStateFree},
 	{"ghostty_render_state_begin_update", &fnRenderStateBeginUpdate},
@@ -193,6 +199,7 @@ func load(path string) error {
 	}
 	registerFunc(&terminalScrollViewport, fnTerminalScrollViewport)
 	registerFunc(&terminalGridRef, fnTerminalGridRef)
+	registerFunc(&terminalGridRefTrack, fnTerminalGridRefTrack)
 	registerFunc(&mouseEventSetPosition, fnMouseEventSetPosition)
 	registerFunc(&selectionFormatAlloc, fnSelectionFormatAlloc)
 	registerFunc(&formatterTerminalNew, fnFormatterTerminalNew)
@@ -349,6 +356,7 @@ var enums = []struct {
 	{"GhosttyPointTag", "VIEWPORT", 1},
 	{"GhosttyClipboardWriteResult", "UNSUPPORTED", 2},
 	{"GhosttyTerminalData", "SELECTION", dataSelection},
+	{"GhosttyTerminalData", "CURSOR_PENDING_WRAP", dataCursorPendingWrap},
 	{"GhosttySelectionGestureEventType", "DRAG", gestureDrag},
 	{"GhosttySearchStatus", "COMPLETE", int64(SearchComplete)},
 	{"GhosttySearchOption", "SELECT_PREV", searchOptSelectPrev},

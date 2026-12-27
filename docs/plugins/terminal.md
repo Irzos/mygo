@@ -714,6 +714,38 @@ The terminal's methods are safe from any goroutine:
   it.
 - `Close` hangs up the program, which gets SIGHUP, and frees the terminal.
 
+## Text marks
+
+Use a `TextMark` to read part of the terminal again after output scrolls
+or a resize wraps the lines differently. For example, a connection can
+mark the start of an input line before sending a paste and read just
+that line and its continuations as the program echoes them.
+
+```go
+start := term.MarkLineStart()
+defer start.Close()
+term.Feed([]byte("first\r\nsecond"))
+if text, ok := term.TextToCursor(start); ok {
+	fmt.Println(text)
+}
+```
+
+`MarkLineStart` follows soft wraps back to the beginning of the cursor's
+line, even in scrollback. `MarkCursor` marks where the next character
+would go, including just past the last column when a wrap is pending.
+Keep a second mark to read a fixed range with `term.TextBetween(start, end)`.
+The end is excluded. Both reads join soft wraps and trim trailing blanks
+as `Text` does, without moving the viewport or changing the selection.
+They read the cells as they are now, including anything written over them.
+
+An empty range returns `"", true`. The second result is false for marks
+in reverse order, from another terminal, closed or lost. Marks need two
+columns to be made and belong to the primary screen. While the alternate
+screen shows, new marks are empty and reads fail. A discarded row, a
+reset, `ClearScreen` or a rebuild by `PrependHistory` can invalidate a mark.
+Close each mark when done to stop tracking it. Copies share its lifetime,
+and closing the terminal releases them all.
+
 ## Selection overlays
 
 `Terminal.Selection()` reads the text that Copy would use without copying it.

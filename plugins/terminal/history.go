@@ -34,8 +34,8 @@ var ErrFullScreen = errors.New("terminal: a full-screen program's screen shows")
 // what this one shows (Snapshot), so it costs as much as writing the whole
 // scrollback again. It is built while frames and output go on, which only
 // wait for the snapshot and for the swap. The images programs placed,
-// which a snapshot does not carry, go, and a selection ends; a search
-// starts over, with the rows added.
+// which a snapshot does not carry, go. A selection ends, text marks
+// expire and a search starts over with the rows added.
 func (t *Terminal) PrependHistory(rows []byte) (int, error) {
 	if len(rows) == 0 {
 		return 0, nil
@@ -219,6 +219,7 @@ func (s *prependSnapshot) build(term *vt.Terminal, rows []byte) {
 // which it frees; t.mu is held.
 func (t *Terminal) swap(term *vt.Terminal) {
 	old := t.term
+	t.closeMarks()
 	t.term = term
 	t.scheduleCompression()
 	// The view's render state knows the old emulator's pages: its next

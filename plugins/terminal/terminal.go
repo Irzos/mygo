@@ -690,6 +690,9 @@ type Terminal struct {
 	// compression is set while a previously shown terminal has no view.
 	compression *compression
 
+	// marks are the positions still tracked by the emulator, under mu.
+	marks map[*vt.Mark]struct{}
+
 	// find is the search, while one goes (Search).
 	find search
 
@@ -1450,6 +1453,7 @@ func (t *Terminal) ClearScreen() bool {
 		return false
 	}
 	t.clearSelectionLocked()
+	t.closeMarks()
 	t.term.ScrollToBottom()
 	x, y := t.term.Cursor()
 	seq := "\x1b[3J"
@@ -1512,6 +1516,7 @@ func (t *Terminal) Close() error {
 	t.mu.Lock()
 	t.rmu.Lock()
 	t.endSearch()
+	t.closeMarks()
 	t.term.Free()
 	t.term = nil
 	t.rs.Free()

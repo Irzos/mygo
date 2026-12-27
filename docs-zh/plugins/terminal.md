@@ -288,6 +288,23 @@ term, err := terminal.New(terminal.Options{
 - `Resize` 设置没有视图显示的终端的大小，`Snapshot` 以转义序列返回终端的显示内容：回滚缓冲区、屏幕及其样式、光标，以及程序设置的模式。将这些序列输入相同大小的新终端，即可恢复相同画面，例如服务器为连接到会话的窗口保留屏幕状态。
 - `Close` 挂断程序，它会收到 SIGHUP，并释放终端。
 
+## 文本标记
+
+用 `TextMark` 标记一段文本的位置。即使输出滚入回滚缓冲区，或窗口大小改变导致重新折行，仍能读取这段文本。例如，连接可以在发送粘贴内容前标记输入行的开头，在程序逐行回显时只读取本次输入所在的范围。
+
+```go
+start := term.MarkLineStart()
+defer start.Close()
+term.Feed([]byte("first\r\nsecond"))
+if text, ok := term.TextToCursor(start); ok {
+	fmt.Println(text)
+}
+```
+
+`MarkLineStart` 沿软换行回溯到光标所在逻辑行的开头，包括已滚入回滚缓冲区的部分。`MarkCursor` 标记下一个字符的写入位置。最后一列写满、等待换行时，标记在该列之后。`TextToCursor` 读到当前光标前，`TextBetween(start, end)` 读到第二个标记前。两者都与 `Text` 一样合并软换行、去掉行尾空白，并保留视口和选区。若程序覆盖了原来的字符，读到的是新内容。
+
+空范围返回 `"", true`。标记顺序颠倒、来自其他终端、已关闭或已失效时，第二个返回值为 `false`。创建标记需要至少两列。标记属于主屏幕，显示备用屏幕时创建标记会得到零值，读取会失败。丢弃所在行、重置终端、调用 `ClearScreen` 或 `PrependHistory` 重建终端都可能使标记失效。用完后调用 `Close` 停止跟踪，标记的副本也会一起失效。关闭终端会释放所有标记。
+
 ## 没有程序
 
 `Conn` 把终端连接到任何可读写的东西（如 SSH 会话或串口），而不是程序：终端从它读取的内容会显示，输入的内容会写入它。带 `Resize(cols, rows int) error` 方法的 `Conn` 会被告知终端的大小：

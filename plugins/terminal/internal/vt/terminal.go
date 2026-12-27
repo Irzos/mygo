@@ -564,8 +564,20 @@ func (t *Terminal) SelectAll() (Selection, bool) {
 // SelectionText returns the text of the selection, with soft-wrapped lines
 // joined and trailing spaces trimmed, as Ghostty copies it.
 func (t *Terminal) SelectionText() (string, bool) {
+	return t.selectionText(nil)
+}
+
+// A caller's selection leaves the user's selection alone. The options
+// carry its address as a uintptr, so pin it for the call.
+func (t *Terminal) selectionText(sel *Selection) (string, bool) {
+	var pin runtime.Pinner
+	if sel != nil {
+		pin.Pin(sel)
+		defer pin.Unpin()
+	}
 	var p, n uintptr
 	opts := selectionFormatOptions{size: unsafe.Sizeof(selectionFormatOptions{}), unwrap: true, trim: true}
+	opts.selection = uintptr(unsafe.Pointer(sel))
 	if selectionFormatAlloc(t.h, 0, opts, &p, &n) != 0 {
 		return "", false
 	}

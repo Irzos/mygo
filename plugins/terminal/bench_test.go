@@ -72,6 +72,83 @@ func BenchmarkProgramStatus(b *testing.B) {
 	})
 }
 
+// BenchmarkTextRange compares the same small read with formatting all
+// the text as the scrollback grows. No output or resize is timed here.
+func BenchmarkTextRange(b *testing.B) {
+	if err := Load(); err != nil {
+		b.Skip(err)
+	}
+	for _, rows := range []int{0, 1000, 10000, 100000} {
+		b.Run(fmt.Sprintf("History%d", rows), func(b *testing.B) {
+			term, err := New(Options{Conn: newPipe(), Scrollback: 128 << 20})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer term.Close()
+			term.Resize(80, 24)
+			term.Feed([]byte(strings.Repeat("previous output\r\n", rows)))
+			if kept := term.Viewport().Total; kept < rows {
+				b.Fatalf("kept only %d of %d rows", kept, rows)
+			}
+			start := term.MarkCursor()
+			const body = "one\r\ntwo\r\nthree"
+			term.Feed([]byte(body))
+			end := term.MarkCursor()
+			if got, ok := term.TextBetween(start, end); !ok || got != "one\ntwo\nthree" {
+				b.Fatalf("TextBetween = %q, %v", got, ok)
+			}
+			b.Run("Text", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					term.Text()
+				}
+			})
+			b.Run("TextBetween", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					term.TextBetween(start, end)
+				}
+			})
+			b.Run("TextToCursor", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					term.TextToCursor(start)
+				}
+			})
+		})
+	}
+}
+
+// BenchmarkTextMarkReflow includes the cost of maintaining marks while
+// resizing a screen with scrollback.
+func BenchmarkTextMarkReflow(b *testing.B) {
+	if err := Load(); err != nil {
+		b.Skip(err)
+	}
+	for _, marks := range []int{0, 2, 32} {
+		b.Run(fmt.Sprintf("Marks%d", marks), func(b *testing.B) {
+			term, err := New(Options{Conn: newPipe()})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer term.Close()
+			term.Resize(80, 24)
+			term.Feed([]byte(strings.Repeat("a line that will wrap when narrowed\r\n", 1000)))
+			for i := range 32 {
+				if i < marks && term.MarkCursor() == (TextMark{}) {
+					b.Fatal("could not make mark")
+				}
+				term.Feed([]byte("marked line\r\n"))
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				term.Resize(24, 24)
+				term.Resize(80, 24)
+			}
+		})
+	}
+}
+
 // BenchmarkFrame measures a frame of a 1600×1000 window whose every row
 // changed, as while a program scrolls.
 func BenchmarkFrame(b *testing.B) {
